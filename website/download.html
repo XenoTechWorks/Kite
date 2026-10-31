@@ -66,6 +66,10 @@ WITH_GDB=1 ./build.sh      # gdb</pre>
   the shell: try <code>help</code>, <code>ls /bin</code> or <code>fastfetch</code>. To put the
   system on a disk, use Install in the star menu. Your files in <code>/root</code> are kept on a
   disk image between boots.</p>
+  <p>Software, in the star menu, installs games and apps. <code>run.sh</code> serves them from
+  your machine (<code>build.sh</code> downloads them from Ubuntu first), so they're there without
+  an internet connection inside. For the 3D games, allow QEMU to use KVM if you can
+  (<code>sudo usermod -aG kvm $USER</code>, then log in again): without it, they're slow.</p>
 
   <h2>Running the tests</h2>
 <pre>python3 tests/smoke.py</pre>

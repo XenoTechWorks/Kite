@@ -31,7 +31,7 @@ find "$stage" -type f -exec chmod 644 {} +
 mkdir -p "$stage/usr"
 ln -s ../bin "$stage/usr/bin"
 ln -s ../sbin "$stage/usr/sbin"
-for program in init kpsh ls cat echo uname fileops kpfetch clock textclock widgets calc files edit textedit eyes gzip tar zip pkg users ping ifconfig host nc doom terminal vela install pictures software; do
+for program in init kpsh ls cat echo uname fileops kpfetch clock textclock widgets calc files edit textedit eyes gzip tar zip pkg users ping ifconfig host nc doom terminal vela install pictures software head tail printf; do
     dest="$stage/bin/$program"
     [[ $program == init ]] && dest="$stage/sbin/init"
     "$zig" build-exe "$root/user/src/$program.zig" -target x86_64-linux-none -O ${ZIG_MODE:-ReleaseSmall} -fstrip \
@@ -66,6 +66,8 @@ gcc -O2 -Wno-unused-result -o "$stage/bin/pty-test" "$root/tests/ptys.c"
 gcc -O2 -Wno-unused-result -o "$stage/bin/jail-test" "$root/tests/jail.c"
 gcc -O2 -Wno-unused-result -o "$stage/bin/trace-test" "$root/tests/trace.c"
 gcc -O2 -Wno-unused-result -o "$stage/bin/memfd-test" "$root/tests/memfd.c"
+gcc -O2 -Wno-unused-result -o "$stage/bin/stress-test" "$root/tests/stress.c"
+gcc -O2 -Wno-unused-result -o "$stage/bin/edges-test" "$root/tests/edges.c"
 gcc -O2 -static -o "$stage/bin/spin" "$root/tests/spin.c"
 
 step "Windows layer (winload) and Windows test programs"

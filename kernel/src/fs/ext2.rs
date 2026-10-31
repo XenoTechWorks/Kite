@@ -59,6 +59,12 @@ struct Inner {
     /// file) would otherwise do thousands of times over.
     meta_dirty: alloc::collections::BTreeSet<u32>,
     sb_dirty: bool,
+    /// How many open files each inode has (open() to the last close, as fork and dup share one).
+    open: BTreeMap<u32, usize>,
+    /// Inodes with no names left that were still open when the last name went: their blocks
+    /// stay theirs until the last close, as on Linux (a program can keep using a file it has
+    /// deleted, and nothing else may be given its blocks in the meantime).
+    orphans: alloc::collections::BTreeSet<u32>,
 }
 
 /// What `stat` needs from an inode.
@@ -143,6 +149,8 @@ impl Ext2 {
             cache: BTreeMap::new(),
             meta_dirty: alloc::collections::BTreeSet::new(),
             sb_dirty: false,
+            open: BTreeMap::new(),
+            orphans: alloc::collections::BTreeSet::new(),
         };
         let table_bytes = group_count * 32;
         let mut table = vec![0u8; table_bytes.next_multiple_of(block_size)];
@@ -489,27 +497,44 @@ impl Ext2 {
         fs.remove_entry(dir, name)?;
         let links = if is_dir { 0 } else { get16(&raw, 26).saturating_sub(1) };
         put16(&mut raw, 26, links);
+        fs.write_inode(entry.ino, &raw)?;
         if links == 0 {
-            // A short symlink keeps its target text where block pointers would be: nothing to free.
-            let fast_symlink = get16(&raw, 0) & S_IFMT == S_IFLNK && get32(&raw, 28) == 0;
-            if !fast_symlink {
-                fs.free_blocks_from(&mut raw, 0)?;
+            if fs.open.contains_key(&entry.ino) {
+                // Still open: it goes when the last open file of it closes (see `closed`).
+                fs.orphans.insert(entry.ino);
+            } else {
+                fs.release_inode(entry.ino)?;
             }
-            put32(&mut raw, 20, now()); // i_dtime
-            put32(&mut raw, 4, 0);
-            fs.write_inode(entry.ino, &raw)?;
-            fs.free_inode(entry.ino, is_dir)?;
             if is_dir {
                 let mut parent = fs.read_inode(dir)?;
                 let links = get16(&parent, 26).saturating_sub(1);
                 put16(&mut parent, 26, links);
                 fs.write_inode(dir, &parent)?;
             }
-        } else {
-            fs.write_inode(entry.ino, &raw)?;
         }
         Ok(())
         })
+    }
+
+    /// An open file of inode `ino` was made (open(); fork and dup share one).
+    pub fn opened(&self, ino: u32) {
+        *self.inner.lock().open.entry(ino).or_insert(0) += 1;
+    }
+
+    /// An open file of inode `ino` closed. The last close of a file whose names are all gone
+    /// frees it.
+    pub fn closed(&self, ino: u32) {
+        let _ = self.with_flush(|fs| {
+            let Some(count) = fs.open.get_mut(&ino) else { return Ok(()) };
+            *count -= 1;
+            if *count == 0 {
+                fs.open.remove(&ino);
+                if fs.orphans.remove(&ino) {
+                    fs.release_inode(ino)?;
+                }
+            }
+            Ok(())
+        });
     }
 
     /// Moves a name, possibly to another directory, replacing a file already there.
@@ -872,6 +897,21 @@ impl Inner {
             }
         }
         Err(ENOSPC)
+    }
+
+    /// Frees an inode with no names left: its blocks, then the inode itself.
+    fn release_inode(&mut self, ino: u32) -> Result<(), Errno> {
+        let mut raw = self.read_inode(ino)?;
+        let is_dir = get16(&raw, 0) & S_IFMT == S_IFDIR;
+        // A short symlink keeps its target text where block pointers would be: nothing to free.
+        let fast_symlink = get16(&raw, 0) & S_IFMT == S_IFLNK && get32(&raw, 28) == 0;
+        if !fast_symlink {
+            self.free_blocks_from(&mut raw, 0)?;
+        }
+        put32(&mut raw, 20, now()); // i_dtime
+        put32(&mut raw, 4, 0);
+        self.write_inode(ino, &raw)?;
+        self.free_inode(ino, is_dir)
     }
 
     fn free_inode(&mut self, ino: u32, dir: bool) -> Result<(), Errno> {

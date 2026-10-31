@@ -52,6 +52,10 @@ pub struct OpenFile {
 
 impl OpenFile {
     pub fn new(handle: Handle, flags: u32, path: String) -> Arc<OpenFile> {
+        // Counted, so a file deleted while open stays until it's closed (see Drop).
+        if let Handle::Node(node) = &handle {
+            node.opened();
+        }
         Arc::new(OpenFile { handle, offset: Mutex::new(0), flags: Mutex::new(flags), path })
     }
 
@@ -82,6 +86,8 @@ impl Drop for OpenFile {
                     let mask = if flags & 3 != 0 { notify::IN_CLOSE_WRITE } else { notify::IN_CLOSE_NOWRITE };
                     notify::path_changed(&self.path, mask);
                 }
+                // Last: a file deleted while open goes now (ext2).
+                node.closed();
                 return;
             }
             // The last descriptor for a window is gone: take it off the screen.

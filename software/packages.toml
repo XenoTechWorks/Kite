@@ -200,10 +200,22 @@ run = "/usr/games/armagetronad"
 about = "Light cycles in 3D, as in Tron: make the others crash into your wall."
 icon = "usr/share/icons/hicolor/48x48/apps/armagetronad.png"
 
+[armagetronad.files]
+# Debian's launcher is a /bin/sh script (if, set -e); this is the same for kpsh. (Its other branch
+# only upgrades a config from before 2004.)
+"usr/games/armagetronad" = """#!/bin/kpsh
+mkdir -p $HOME/.armagetronad/var
+exec /usr/games/armagetronad.real --datadir /usr/share/games/armagetronad --configdir /etc/armagetronad --userconfigdir $HOME/.armagetronad --vardir $HOME/.armagetronad/var "$@"
+"""
+
 [foobillardplus]
 title = "FooBillard++"
 category = "Games"
-debs = ["foobillardplus", "foobillardplus-data"]
+debs = [
+    "foobillardplus",
+    "foobillardplus-data",
+    "fonts-dejavu-core", # its data/DejaVuSans*.ttf are symlinks into this package
+]
 depends = ["mesa"]
 run = "/usr/games/foobillardplus"
 about = "Billiards in 3D: pool, carom and snooker, against a friend or the computer."

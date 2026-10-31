@@ -3,6 +3,7 @@
 # package's files in $TREE, our SDL 2 in $SDL_BUILD and the unpacked build-only .debs in $TOOLS):
 #
 #   libGL.so.1                  OpenGL as programs link it (glshim.c)
+#   libOpenGL.so.0              the same without GLX, as libGLU links it
 #   libVkLayer_KP2_present.so   Vulkan pictures into windows (present_layer.c, and its manifest)
 #   glcube, vkcube              a spinning cube each way, to try them
 set -euo pipefail
@@ -22,6 +23,13 @@ trap 'rm -rf "$work"' EXIT
 
 gcc -O2 -shared -fPIC -Wall -Wl,-soname,libGL.so.1 -Wl,--no-as-needed \
     "$here/glshim.c" -L"$lib" -Wl,-rpath-link,"$lib" -l:libOSMesa.so.8 -o "$lib/libGL.so.1"
+
+# Ubuntu's libGLU links GLVND's libOpenGL.so.0, whose gl* functions hand each call to a vendor
+# library chosen through GLX or EGL; there's none here, so they'd all do nothing (glGetString
+# gives NULL: gluBuild2DMipmaps crashed on it). Ours has no code: like libGL.so.1, it just brings
+# libOSMesa, where the gl* functions are. (Being in this package, it's used instead of GLVND's.)
+gcc -shared -fPIC -Wl,-soname,libOpenGL.so.0 -Wl,--no-as-needed -x c /dev/null \
+    -L"$lib" -Wl,-rpath-link,"$lib" -l:libOSMesa.so.8 -o "$lib/libOpenGL.so.0"
 
 gcc -O2 -shared -fPIC -Wall -fvisibility=hidden -I"$vulkan_include" \
     "$here/present_layer.c" -o "$lib/libVkLayer_KP2_present.so" -ldl -lpthread

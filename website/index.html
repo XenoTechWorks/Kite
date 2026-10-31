@@ -38,18 +38,40 @@
   it. <a href="about.html">How it works</a></p>
 
   <div class="thumbs">
+    <a href="screenshots.html#neverball"><img src="images/neverball.jpg" alt="Neverball, a 3D game, running in Vela"></a>
+    <a href="screenshots.html#software"><img src="images/software.jpg" alt="Software, the app store"></a>
     <a href="screenshots.html#vela"><img src="images/vela.jpg" alt="The Vela desktop with a terminal open"></a>
-    <a href="screenshots.html#welcome"><img src="images/welcome.jpg" alt="Vela's Welcome window"></a>
-    <a href="screenshots.html#splash"><img src="images/splash.jpg" alt="The boot splash"></a>
   </div>
   <p class="more"><a href="screenshots.html">More screenshots</a></p>
 
   <div class="note">
-    <b>New this week:</b> it boots straight into Vela, the desktop, now after Windows Vista: glass,
-    KDE's Oxygen icons, photo wallpapers and a Personalize window. There's a boot splash (any key
-    shows the <code>[&nbsp;&nbsp;OK&nbsp;&nbsp;]</code> lines), a Welcome window, an installer
-    that puts the system on a disk, and it runs on more than one CPU.
+    <b>New this week:</b> real 3D. OpenGL and Vulkan both work, so Neverball, Armagetron Advanced
+    and FooBillard++ run, straight out of Ubuntu. There's <b>Software</b>, an app store with 18
+    games and apps to install with a click, and <b>Files</b>, a file explorer after Vista's.
     <a href="screenshots.html">See it</a>
+  </div>
+
+  <div class="post">
+    <h2>Real 3D: OpenGL and Vulkan</h2>
+    <p class="date">October 18, 2026</p>
+    <p>Neverball runs: Ubuntu's own build, unchanged, rolling its ball through 3D mazes. There's
+    no graphics card driver, so the drawing is done by the processor, with Mesa: <b>llvmpipe</b>
+    for OpenGL 4.5 and <b>lavapipe</b> for Vulkan 1.4, both turning shaders into machine code with
+    LLVM as the game runs. Our SDL driver gives them windows, and a small Vulkan layer of ours
+    carries each finished Vulkan picture into its window.</p>
+    <p>Getting there meant new kernel pieces (shared memory, <code>memfd_create</code>, much faster
+    disk writes for Mesa's 140&nbsp;MB of LLVM) and fixing two real bugs the games found: the disk
+    cache could drop changes it hadn't written yet, and a thread's guard region could be mistaken
+    for stack and quietly overwritten. Each now has a test that fails without the fix.</p>
+  </div>
+
+  <div class="post">
+    <h2>Software, and a new Files</h2>
+    <p class="date">October 13, 2026</p>
+    <p><b>Software</b> installs games and apps from Ubuntu's packages: NetHack, Crispy Doom,
+    LBreakoutHD, BSD Games, nano and more, and now the 3D games, which bring Mesa along on their
+    own. What you install is kept on the disk and shows up in the star menu. <b>Files</b> is a
+    file explorer after Vista's, with copy and paste, a details view and a picture viewer.</p>
   </div>
 
   <div class="post">
@@ -66,6 +88,11 @@
 
   <h2>Recent changes</h2>
   <table class="log">
+    <tr><td class="d">Oct 18</td><td class="h"><a href="https://github.com/XenoTechWorks/KernelProject2/commit/7ea360e">7ea360e</a></td><td>Fix a crash in threaded 3D games: guard regions mistaken for stack</td></tr>
+    <tr><td class="d">Oct 14</td><td class="h"><a href="https://github.com/XenoTechWorks/KernelProject2/commit/98aacca">98aacca</a></td><td>OpenGL and Vulkan (Mesa), and 3D games</td></tr>
+    <tr><td class="d">Oct 13</td><td class="h"><a href="https://github.com/XenoTechWorks/KernelProject2/commit/cd2afcf">cd2afcf</a></td><td>Software, the app: install games and apps with a click</td></tr>
+    <tr><td class="d">Oct 13</td><td class="h"><a href="https://github.com/XenoTechWorks/KernelProject2/commit/c79034d">c79034d</a></td><td>Software packages: games and apps from Ubuntu, installed to the disk</td></tr>
+    <tr><td class="d">Oct 13</td><td class="h"><a href="https://github.com/XenoTechWorks/KernelProject2/commit/35455a2">35455a2</a></td><td>Files, remade after Vista&rsquo;s Explorer; a picture viewer</td></tr>
     <tr><td class="d">Oct 13</td><td class="h"><a href="https://github.com/XenoTechWorks/KernelProject2/commit/5957ffe">5957ffe</a></td><td>More than one CPU</td></tr>
     <tr><td class="d">Oct 13</td><td class="h"><a href="https://github.com/XenoTechWorks/KernelProject2/commit/7184800">7184800</a></td><td>An installer: KernelProject2 on a disk, booting with UEFI</td></tr>
     <tr><td class="d">Oct 13</td><td class="h"><a href="https://github.com/XenoTechWorks/KernelProject2/commit/e2c83be">e2c83be</a></td><td>Vela: a Welcome window, after Vista&rsquo;s Welcome Center</td></tr>
@@ -110,6 +137,8 @@
       <dt>CPUs</dt><dd>up to 16</dd>
       <dt>Installs</dt><dd>to disk (UEFI)</dd>
       <dt>Desktop</dt><dd>Vela</dd>
+      <dt>3D</dt><dd>OpenGL 4.5, Vulkan 1.4</dd>
+      <dt>Apps to install</dt><dd>18</dd>
       <dt>Written in</dt><dd>Rust, Zig, C++</dd>
     </dl>
   </div>
@@ -124,7 +153,10 @@
       <li>tmux</li>
       <li>Python</li>
       <li>strace, gdb</li>
+      <li>Mesa (OpenGL, Vulkan)</li>
+      <li>Neverball</li>
       <li>Chocolate Doom</li>
+      <li>NetHack</li>
       <li>BusyBox for Windows</li>
     </ul>
   </div>

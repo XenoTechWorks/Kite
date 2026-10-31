@@ -1077,6 +1077,8 @@ pub fn main(args: rt.Args) u8 {
             rt.out.write("exit\n");
             return last_status;
         }
+        // Again: a job may have ended while the line was typed, and its number is free now.
+        reapJobs();
         runLine(line_buf[0..n]);
     }
 }

@@ -930,6 +930,13 @@ pub fn user_fault(frame: &mut TrapFrame, name: &str) {
             cpu::read_cr2(),
             frame.error
         );
+        // A jump through a null (or bad) function pointer faults at the target, which says
+        // nothing: the caller's return address is on the top of the stack.
+        if frame.vector == 14 && frame.error & 0x10 != 0 {
+            if let Ok(ret) = crate::mm::user::read_u64(p.space(), frame.rsp) {
+                crate::log!("pid {}: called from {:#x}", p.tgid, ret);
+            }
+        }
     }
     let addr = if frame.vector == 14 { cpu::read_cr2() } else { frame.rip };
     signal::fault(frame, sig, addr);

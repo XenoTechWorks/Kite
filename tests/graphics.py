@@ -5,7 +5,7 @@ the processor), through our SDL 2:
 - installing a game installs Mesa first (it depends on it), and Mesa can't be removed under it;
 - glcube draws with OpenGL, vkcube with Vulkan, each in a window: they say which renderer they
   got, draw frames, and the window shows the cube (not the empty background);
-- Neverball, a 3D game, starts and draws its title screen.
+- Neverball, a 3D game, starts and draws its title screen; so do Armagetron and FooBillard++.
 
 Needs out/software (python3 software/build.py). Slow under emulation (no KVM): Mesa is 200 MB.
 
@@ -32,6 +32,29 @@ def shot(m, name):
     path = os.path.join(os.environ.get("OUT", tempfile.gettempdir()), name)
     m.screenshot(path)
     return read_png(path)[2]
+
+
+def stop_all(m):
+    """Ends every background job. kpsh frees a job's number only once it has noticed the job
+    end, so a lone "kill %1" can miss the one started next; and a 3D program left running holds
+    hundreds of MB of llvmpipe memory the next one needs."""
+    for _ in range(3):
+        jobs = m.run("jobs") or ""
+        numbers = [line[1:line.index("]")] for line in jobs.splitlines()
+                   if line.startswith("[") and "Running" in line]
+        if not numbers:
+            return
+        m.run("kill " + " ".join("%" + n for n in numbers))
+        time.sleep(5)
+
+
+def changed(a, b, x0, y0, x1, y1):
+    """How many pixels in the box differ clearly between two screenshots."""
+    n = 0
+    for y in range(y0, y1, 4):
+        for x in range(x0, x1, 4):
+            n += sum(abs(p - q) for p, q in zip(a[y][x], b[y][x])) > 90
+    return n
 
 
 def colorful(rows, x0, y0, x1, y1):
@@ -90,8 +113,7 @@ with Machine(software=True) as m:
     time.sleep(40)
     rows = shot(m, "graphics-gl.png")
     check("and its window shows the cube", colorful(rows, *box) > 50, colorful(rows, *box))
-    m.run("kill %1")
-    time.sleep(3)
+    stop_all(m)
 
     out = m.run("vkcube --frames 10 2>&1", timeout=600)
     check("vkcube gets Vulkan from lavapipe and draws", out is not None and "llvmpipe" in out and "10 frames" in out, out)
@@ -99,10 +121,7 @@ with Machine(software=True) as m:
     time.sleep(40)
     rows = shot(m, "graphics-vk.png")
     check("and its window shows the cube (through the present layer)", colorful(rows, *box) > 50, colorful(rows, *box))
-    # kpsh gives a new job the lowest free number, so this is "%1" again (glcube's [1] already
-    # ended): leaving it running would starve Neverball of memory for its own llvmpipe context.
-    m.run("kill %1")
-    time.sleep(3)
+    stop_all(m)
 
     m.run("neverball > /tmp/nb.log 2>&1 &")
     time.sleep(90)
@@ -113,6 +132,26 @@ with Machine(software=True) as m:
           jobs is not None and "Running" in jobs and "neverball" in jobs
           and log is not None and "GL renderer: llvmpipe" in log, (jobs, log))
     check("Neverball starts and draws", colorful(rows, 0, 0, W, H) > 500, (colorful(rows, 0, 0, W, H), log))
+    stop_all(m)
+
+    # The other two 3D games: Armagetron's launcher is our kpsh version of Debian's sh script, and
+    # FooBillard++ needs the DejaVu fonts its data links to.
+    out = m.run("pkg get armagetronad foobillardplus", timeout=1800)
+    check("Armagetron and FooBillard++ install", out is not None and "Installed foobillardplus" in out, out)
+    for game, wait in (("armagetronad", 120), ("foobillardplus", 150)):
+        before = shot(m, f"graphics-{game}-before.png")
+        m.run(f"{game} > /tmp/game.log 2>&1 &")
+        time.sleep(wait)
+        rows = shot(m, f"graphics-{game}.png")
+        jobs = m.run("jobs")
+        log = m.run("cat /tmp/game.log")
+        # Armagetron's first screen is white on black, so not "colorful": what counts is that the
+        # screen changed (a new prompt alone changes a few dozen of these samples).
+        drawn = changed(before, rows, 0, 0, W, H)
+        running = [line for line in (jobs or "").splitlines() if "Running" in line]
+        check(f"{game} keeps running (alone) and draws",
+              len(running) == 1 and game in running[0] and drawn > 1000, (jobs, drawn, log))
+        stop_all(m)
 
 print(f"{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

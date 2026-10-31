@@ -50,13 +50,15 @@
   <table class="list">
     <tr><th>Part</th><th>What it does</th></tr>
     <tr><td>Processes</td><td>fork, exec, threads, futexes, signals with Linux's stack frames, job control, ptrace</td></tr>
-    <tr><td>Memory</td><td>a separate address space per program, mmap, brk, stacks that grow</td></tr>
+    <tr><td>Memory</td><td>a separate address space per program, mmap, brk, stacks that grow, shared memory, memfd</td></tr>
     <tr><td>Files</td><td>a VFS, an in-memory root, ext2 on a virtio disk, /proc, /sys, inotify</td></tr>
     <tr><td>Terminals</td><td>Linux's line discipline, pseudo-terminals, controlling terminals</td></tr>
     <tr><td>Events</td><td>epoll, eventfd, signalfd, timerfd, pidfd, timers</td></tr>
     <tr><td>Network</td><td>virtio-net, ARP, IPv4, ICMP, UDP, TCP, Unix sockets</td></tr>
     <tr><td>Graphics</td><td>a compositor for windows over the console, mouse and keyboard focus</td></tr>
-    <tr><td>Desktop</td><td>Vela: glass bar and dock, star menu, Personalize, a Welcome window, a terminal</td></tr>
+    <tr><td>3D</td><td>OpenGL 4.5 and Vulkan 1.4 through Mesa (llvmpipe, lavapipe), drawn by the processor</td></tr>
+    <tr><td>Desktop</td><td>Vela: glass bar and dock, star menu, Personalize, a Welcome window, a terminal, Files</td></tr>
+    <tr><td>Software</td><td>an app store: 18 games and apps from Ubuntu, kept on the disk, with dependencies</td></tr>
     <tr><td>CPUs</td><td>every CPU the bootloader finds, one big kernel lock</td></tr>
     <tr><td>Install</td><td>GPT, FAT32 and ext2 written by our own installer; boots with UEFI</td></tr>
     <tr><td>Windows</td><td>a PE loader with its own kernel32, msvcrt and UCRT, DLLs, exceptions</td></tr>
@@ -84,7 +86,10 @@
       threads take turns on one CPU.</li>
     <li>An installed disk boots with UEFI only, not old BIOS firmware.</li>
     <li>It has only been run in QEMU, not on real hardware.</li>
-    <li>No graphics card drivers. It draws to the framebuffer the bootloader gives it.</li>
+    <li>No graphics card drivers. It draws to the framebuffer the bootloader gives it, and 3D is
+      done by the processor, so games run at a few frames a second without KVM.</li>
+    <li>No sound yet: games run silently.</li>
+    <li>No X11 or Wayland, so programs that need them (Steam, most desktop apps) don't run.</li>
   </ul>
 
 </div>

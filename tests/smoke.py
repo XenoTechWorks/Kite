@@ -26,6 +26,8 @@ CHECKS = [
     # "$@": each argument one word, even with a space in it.
     ("kpsh -c 'hello-static \"$@\"' name 'a b' c", "argument 2: c"),
     ("kill 99999", "No such process"),
+    ("printf 'x\\ny\\nz\\n' > /tmp/l; head -n 1 /tmp/l; tail -n 1 /tmp/l", "x\nz"),
+    ("printf '%s=%03d|%-4s|%x\\n' n 7 ab 255", "n=007|ab  |ff"),
     ("kill -NOPE 1", "no such signal"),
     ("cat /proc/meminfo", "MemTotal:"),
     ("ls /proc/self/", "cmdline"),
@@ -37,6 +39,8 @@ CHECKS = [
     ("pty-test", "ptys: 15/15 passed"),
     ("jail-test", "jail: 5/5 passed"),
     ("memfd-test", "memfd: 12/12 passed"),
+    ("edges-test /tmp", "edges: 30/30 passed"),   # the in-memory file system
+    ("edges-test /root", "edges: 30/30 passed"),  # ext2 on the disk
     ("anonmem-test", "anonmem: 11/11 passed"),
     ("trace-test", "trace: 10/10 passed"),
     ("strace -o /tmp/strace.txt echo traced > /dev/null; cat /tmp/strace.txt", 'write(1, "traced\\n", 7) '),

@@ -100,6 +100,9 @@ pub struct Node {
     owner: Mutex<(u32, u32)>,
     pub kind: Kind,
     mtime: AtomicU64,
+    /// How many names an in-memory node has (hard links); 0 once removed while still open. (An
+    /// ext2 inode counts its own.)
+    links: AtomicU64,
 }
 
 pub const S_IFDIR: u32 = 0o040000;
@@ -127,6 +130,7 @@ impl Node {
             owner: Mutex::new((0, 0)),
             kind,
             mtime: AtomicU64::new(crate::time::realtime().0),
+            links: AtomicU64::new(1),
         })
     }
 
@@ -139,7 +143,28 @@ impl Node {
     }
 
     pub fn ext2(fs: Arc<Ext2>, ino: u32) -> Arc<Node> {
-        Arc::new(Node { ino: ino as u64, mode: Mutex::new(0), owner: Mutex::new((0, 0)), kind: Kind::Ext2(fs, ino), mtime: AtomicU64::new(0) })
+        Arc::new(Node {
+            ino: ino as u64,
+            mode: Mutex::new(0),
+            owner: Mutex::new((0, 0)),
+            kind: Kind::Ext2(fs, ino),
+            mtime: AtomicU64::new(0),
+            links: AtomicU64::new(1),
+        })
+    }
+
+    /// An open file of this node was made: an ext2 inode then outlives its last name until the
+    /// matching `closed` (proc/fd.rs's OpenFile calls both).
+    pub fn opened(&self) {
+        if let Kind::Ext2(fs, ino) = &self.kind {
+            fs.opened(*ino);
+        }
+    }
+
+    pub fn closed(&self) {
+        if let Kind::Ext2(fs, ino) = &self.kind {
+            fs.closed(*ino);
+        }
     }
 
     fn ext2_info(&self) -> Option<ext2::Info> {
@@ -245,7 +270,7 @@ impl Node {
         match self.ext2_info() {
             Some(info) => info.links as u64,
             None if self.is_dir() => 2,
-            None => 1,
+            None => self.links.load(Ordering::Relaxed),
         }
     }
 
@@ -381,6 +406,7 @@ impl Node {
 
     /// Creates a file, directory, symlink or socket called `name` here.
     pub fn create(&self, name: &str, new: New) -> Result<Arc<Node>, Errno> {
+        check_name(name)?;
         match &self.kind {
             Kind::Dir(entries) => {
                 let node = match new {
@@ -416,6 +442,7 @@ impl Node {
 
     /// A hard link: `node` gets the additional name `name` here.
     pub fn add_link(&self, name: &str, node: &Arc<Node>) -> Result<(), Errno> {
+        check_name(name)?;
         match (&self.kind, &node.kind) {
             (Kind::Ext2(fs, dir), Kind::Ext2(other, ino)) if Arc::ptr_eq(fs, other) => fs.link(*dir, name, *ino),
             // Hard links can't cross file systems.
@@ -426,6 +453,7 @@ impl Node {
                     return Err(EEXIST);
                 }
                 entries.insert(name.to_string(), node.clone());
+                node.links.fetch_add(1, Ordering::Relaxed);
                 self.touch();
                 Ok(())
             }
@@ -450,7 +478,9 @@ impl Node {
                     (false, true) => return Err(ENOTDIR),
                     _ => {}
                 }
-                entries.remove(name);
+                if let Some(node) = entries.remove(name) {
+                    node.links.fetch_sub(1, Ordering::Relaxed);
+                }
                 self.touch();
                 Ok(())
             }
@@ -462,6 +492,7 @@ impl Node {
 
 /// Moves `from_dir/from` to `to_dir/to`, on the same file system.
 pub fn rename(from_dir: &Node, from: &str, to_dir: &Node, to: &str) -> Result<(), Errno> {
+    check_name(to)?;
     match (&from_dir.kind, &to_dir.kind) {
         (Kind::Dir(a), Kind::Dir(b)) => {
             let node = a.lock().remove(from).ok_or(ENOENT)?;
@@ -471,7 +502,10 @@ pub fn rename(from_dir: &Node, from: &str, to_dir: &Node, to: &str) -> Result<()
                     return Err(ENOTEMPTY);
                 }
             }
-            b.lock().insert(to.to_string(), node);
+            // A file it replaces loses that name.
+            if let Some(replaced) = b.lock().insert(to.to_string(), node) {
+                replaced.links.fetch_sub(1, Ordering::Relaxed);
+            }
             from_dir.touch();
             to_dir.touch();
             Ok(())
@@ -537,6 +571,12 @@ pub fn lookup(path: &str, follow: bool) -> Result<Arc<Node>, Errno> {
     lookup_depth(path, follow, 0)
 }
 
+/// Names in a directory are at most 255 bytes, as on Linux (ext2 keeps a name's length in one
+/// byte, so a longer one would also spoil the directory it went into).
+pub fn check_name(name: &str) -> Result<(), Errno> {
+    if name.len() > 255 { Err(ENAMETOOLONG) } else { Ok(()) }
+}
+
 fn lookup_depth(path: &str, follow: bool, depth: u32) -> Result<Arc<Node>, Errno> {
     if depth > 16 {
         return Err(ELOOP);
@@ -554,6 +594,7 @@ fn lookup_depth(path: &str, follow: bool, depth: u32) -> Result<Arc<Node>, Errno
             node = fresh;
             continue;
         }
+        check_name(part)?;
         let next = node.child(part)?;
         let last = i + 1 == parts.len();
         if next.kind_of() == Type::Symlink && (!last || follow) {
