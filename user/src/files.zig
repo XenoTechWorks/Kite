@@ -264,6 +264,7 @@ fn goUp() void {
 // ---- opening things ----
 
 const env = [_:null]?[*:0]const u8{
+    rt.library_path,
     "PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/games",
     "HOME=/root",
     "USER=root",
@@ -1312,7 +1313,7 @@ pub fn main(args: rt.Args) u8 {
     var start_buf: [1024]u8 = undefined;
     @memcpy(start_buf[0..start.len], start);
     setPath(start_buf[0..start.len]);
-    font = gui.Font.load(gui.theme.font_path) orelse {
+    font = gui.Font.load(gui.fontPath()) orelse {
         rt.err.write("files: no font in /usr/share/fonts\n");
         return 1;
     };

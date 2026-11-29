@@ -4,7 +4,8 @@ the processor), through our SDL 2:
 
 - installing a game installs Mesa first (it depends on it), and Mesa can't be removed under it;
 - glcube draws with OpenGL, vkcube with Vulkan, each in a window: they say which renderer they
-  got, draw frames, and the window shows the cube (not the empty background);
+  got, draw frames, and the window shows the cube (not the empty background); Software's "3D
+  Cube" app brings Mesa and runs glcube; MangoHud's launcher runs the Vulkan cube with its overlay;
 - Neverball, a 3D game, starts and draws its title screen; so do Armagetron and FooBillard++.
 
 Needs out/software (python3 software/build.py). Slow under emulation (no KVM): Mesa is 200 MB.
@@ -122,6 +123,27 @@ with Machine(software=True) as m:
     rows = shot(m, "graphics-vk.png")
     check("and its window shows the cube (through the present layer)", colorful(rows, *box) > 50, colorful(rows, *box))
     stop_all(m)
+
+    # The same cube as an app in Software: it brings Mesa along, and its launcher runs glcube.
+    out = m.run("pkg get cube", timeout=600)
+    check("the 3D Cube app installs", out is not None and "Installed cube" in out, out)
+    out = m.run("cube --frames 2 2>&1", timeout=600)
+    check("and its launcher draws the OpenGL cube", out is not None and "2 frames" in out, out)
+
+    # MangoHud: its launcher turns the overlay on and runs the program (here, the Vulkan cube).
+    out = m.run("pkg get mangohud", timeout=600)
+    check("MangoHud installs", out is not None and "Installed mangohud" in out, out)
+    out = m.run("mangohud /usr/bin/vkcube --frames 2 2>&1", timeout=600)
+    check("and its launcher runs the Vulkan cube with the overlay", out is not None and "2 frames" in out, out)
+    m.run("export VK_LOADER_DEBUG=layer")
+    out = m.run("mangohud /usr/bin/vkcube --frames 1 2>&1", timeout=600)
+    m.run("unset VK_LOADER_DEBUG")
+    # The loader calls the layers from the top down: MangoHud has to draw before our present
+    # layer copies the picture to the window.
+    tail = (out or "").split("callstack setup to:")[-1]
+    check("and its layer draws before the present layer",
+          tail.find("VK_LAYER_MANGOHUD_overlay_x86_64") != -1
+          and tail.find("VK_LAYER_MANGOHUD_overlay_x86_64") < tail.find("VK_LAYER_KP2_present"), out)
 
     m.run("neverball > /tmp/nb.log 2>&1 &")
     time.sleep(90)

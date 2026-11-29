@@ -45,25 +45,26 @@ patch("src/video/SDL_video.c", "    &DUMMY_bootstrap,\n#ifdef SDL_INPUT_LINUXEV"
 patch("CMakeLists.txt",
       "file(GLOB VIDEO_DUMMY_SOURCES ${SDL2_SOURCE_DIR}/src/video/dummy/*.c)\n    list(APPEND SOURCE_FILES ${VIDEO_DUMMY_SOURCES})",
       "file(GLOB VIDEO_DUMMY_SOURCES ${SDL2_SOURCE_DIR}/src/video/dummy/*.c ${SDL2_SOURCE_DIR}/src/video/kernelproject2/*.c)\n    list(APPEND SOURCE_FILES ${VIDEO_DUMMY_SOURCES})")
-# There's no sound driver yet. SDL's silent one is normally used only when asked for by name, so
-# programs that start SDL's audio and video together (SDL_Init(VIDEO | AUDIO)) would fail
-# outright, video and all. Let it be picked like any other: they play, silently.
+# Sound goes through OSS's /dev/dsp (the kernel's audio.rs). Without a sound card that can't be
+# opened, and SDL's silent driver, normally used only when asked for by name, would leave
+# programs that start audio and video together (SDL_Init(VIDEO | AUDIO)) failing outright, video
+# and all. Let it be picked like any other: they play, silently.
 patch("src/audio/dummy/SDL_dummyaudio.c",
       '"dummy", "SDL dummy audio driver", DUMMYAUDIO_Init, SDL_TRUE',
       '"dummy", "SDL dummy audio driver", DUMMYAUDIO_Init, SDL_FALSE')
 PATCH
 
-    options=(-DCMAKE_BUILD_TYPE=Release -DSDL_SHARED=ON -DSDL_DUMMYVIDEO=ON -DSDL_DUMMYAUDIO=ON -DSDL_DISKAUDIO=ON)
+    options=(-DCMAKE_BUILD_TYPE=Release -DSDL_SHARED=ON -DSDL_DUMMYVIDEO=ON -DSDL_DUMMYAUDIO=ON -DSDL_DISKAUDIO=ON -DSDL_OSS=ON)
     # OpenGL and Vulkan on: our driver provides them, through Mesa (Software's "mesa" package).
     options+=(-DSDL_OPENGL=ON -DSDL_VULKAN=ON)
     for off in X11 WAYLAND KMSDRM OPENGLES RPI VIVANTE DIRECTFB OFFSCREEN \
-        PULSEAUDIO PIPEWIRE ALSA JACK SNDIO OSS LIBSAMPLERATE DBUS IBUS FCITX HIDAPI LIBUDEV \
+        PULSEAUDIO PIPEWIRE ALSA JACK SNDIO LIBSAMPLERATE DBUS IBUS FCITX HIDAPI LIBUDEV \
         TEST STATIC; do
         options+=("-DSDL_$off=OFF")
     done
     cmake -S "$src" -B "$cache/build" -G "Unix Makefiles" "${options[@]}" >"$cache/cmake.log" 2>&1 ||
         { echo "sdl2: cmake failed, see $cache/cmake.log"; exit 1; }
-    make -C "$cache/build" -j"$(nproc)" >"$cache/make.log" 2>&1 ||
+    make -C "$cache/build" -j"${JOBS:-2}" >"$cache/make.log" 2>&1 ||
         { echo "sdl2: build failed, see $cache/make.log"; exit 1; }
     touch "$stamp"
 fi

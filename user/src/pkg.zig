@@ -14,6 +14,12 @@
 //!
 //! What a package installed is written down in /var/lib/pkg, so `pkg remove` can undo it.
 //!
+//! Ubuntu's packages (24.04, main and universe; see lib/apt.zig), also kept on the disk:
+//!
+//!     pkg update               get Ubuntu's lists of packages
+//!     pkg search WORD...       find packages
+//!     pkg install NAME...      download and install them, with what they need
+//!
 //! And the packages Software offers, from its server (see lib/software.zig), which are kept on
 //! the disk and so stay installed after a restart:
 //!
@@ -29,6 +35,7 @@ const tar = @import("lib/tar.zig");
 const deflate = @import("lib/deflate.zig");
 const http = @import("lib/http.zig");
 const software = @import("lib/software.zig");
+const apt = @import("lib/apt.zig");
 const sys = rt.sys;
 pub const _start = rt._start;
 comptime {
@@ -40,7 +47,8 @@ const gpa = std.heap.page_allocator;
 const db = "/var/lib/pkg";
 
 const usage =
-    \\usage: pkg install FILE | remove NAME | list | files NAME | info FILE
+    \\usage: pkg update | search WORD... | install NAME... (Ubuntu's packages)
+    \\       pkg install FILE | remove NAME | list | files NAME | info FILE
     \\       pkg available | get NAME... | activate
     \\  FILE is a .deb (Linux), or a .zip or .exe (Windows); `get` downloads from Software's server.
     \\
@@ -53,13 +61,44 @@ pub fn main(args: rt.Args) u8 {
     };
     const arg = args.get(2);
     if (std.mem.eql(u8, command, "list")) return list();
-    if (std.mem.eql(u8, command, "install")) return install(arg orelse return missing());
+    if (std.mem.eql(u8, command, "update")) return if (apt.update()) 0 else 1;
+    if (std.mem.eql(u8, command, "search")) {
+        if (args.argv.len < 3) return missing();
+        var words: [16][]const u8 = undefined;
+        var n: usize = 0;
+        for (args.argv[2..]) |a| if (n < words.len) {
+            words[n] = std.mem.span(a);
+            n += 1;
+        };
+        return apt.search(words[0..n]);
+    }
+    if (std.mem.eql(u8, command, "install")) {
+        const first = arg orelse return missing();
+        // A file (or a name with a package's ending) is installed as it is; names come from Ubuntu.
+        var st: sys.Stat = undefined;
+        var zbuf: [1100]u8 = undefined;
+        const is_file = std.mem.indexOfScalar(u8, first, '/') != null or
+            std.ascii.endsWithIgnoreCase(first, ".deb") or std.ascii.endsWithIgnoreCase(first, ".zip") or
+            std.ascii.endsWithIgnoreCase(first, ".exe") or
+            (if (rt.cstr(&zbuf, first)) |z| sys.stat(z, &st) == .ok else false);
+        if (is_file) return install(first);
+        var names: [32][]const u8 = undefined;
+        var n: usize = 0;
+        for (args.argv[2..]) |a| if (n < names.len) {
+            names[n] = std.mem.span(a);
+            n += 1;
+        };
+        return apt.install(names[0..n]);
+    }
     if (std.mem.eql(u8, command, "remove")) return remove(arg orelse return missing());
     if (std.mem.eql(u8, command, "files")) return showFiles(arg orelse return missing());
     if (std.mem.eql(u8, command, "info")) return info(arg orelse return missing());
     if (std.mem.eql(u8, command, "available")) return available();
     if (std.mem.eql(u8, command, "activate")) {
-        rt.out.print("Linked {d} installed packages.\n", .{software.activateAll()});
+        var dbuf: [512]u8 = undefined;
+        const a = software.activateAllNoting(&dbuf);
+        rt.out.print("Linked {d} installed packages.\n", .{a.count});
+        if (a.damaged.len > 0) rt.out.print("Missing files (install these again): {s}\n", .{a.damaged});
         return 0;
     }
     if (std.mem.eql(u8, command, "get")) {
@@ -164,14 +203,16 @@ fn getOne(name: []const u8, report: bool) u8 {
     const progress: ?http.Progress = if (report) .{ .context = &reporter, .report = Reporter.report } else null;
     rt.out.print("Downloading {s}...\n", .{name});
     rt.out.flush();
-    const gz = software.fetch(what, progress) catch |e| {
+    _ = what;
+    var pbuf: [600]u8 = undefined;
+    const path = software.download(name, &pbuf, progress) catch |e| {
         rt.err.print("pkg: can't download {s}: {s}\n", .{ name, if (e == error.NotFound) "the server has no package by that name" else http.errorText(e) });
         return 1;
     };
-    defer gpa.free(gz);
+    defer file.remove(path.ptr);
     rt.out.print("Installing {s}...\n", .{name});
     rt.out.flush();
-    const linked = software.install(name, gz) catch |e| {
+    const linked = software.installFile(name, path.ptr) catch |e| {
         rt.err.print("pkg: can't install {s}: {s}\n", .{ name, switch (e) {
             error.NotAPackage => "the download isn't a package",
             error.CantWrite => "it couldn't be written (is the disk full?)",
@@ -224,8 +265,8 @@ fn debPart(data: []const u8, which: []const u8) ?[]u8 {
             return null;
         };
     }
-    if (std.mem.endsWith(u8, member.name, ".tar")) return gpa.dupe(u8, member.data) catch null;
-    rt.err.print("pkg: {s} is compressed with {s}, which isn't supported yet (only .gz)\n", .{ member.name, std.fs.path.extension(member.name) });
+    if (apt.decompress(member.name, member.data)) |d| return d;
+    rt.err.print("pkg: can't unpack {s}\n", .{member.name});
     return null;
 }
 

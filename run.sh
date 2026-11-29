@@ -1,18 +1,26 @@
 #!/usr/bin/env bash
-# Boots out/kernelproject2.iso in QEMU. The serial port (kernel log + a second terminal) is this
-# terminal; the screen opens in a QEMU window.
+# Boots out/kernelproject2.iso in QEMU. The screen opens in a QEMU window; the serial log (kernel
+# messages + a second terminal) goes to out/serial.log (or this terminal with SERIAL=stdio).
 #
-#   ./run.sh                     window + serial here, straight to the desktop (Vela)
+#   ./run.sh                     window, straight to the desktop (Vela)
+#   ./run.sh --vscode            screen in a browser tab (VSCodium Simple Browser) via noVNC
 #   ./run.sh --text              no window, no desktop: the shell runs right here over the serial port
 #   ./run.sh --installed FILE    boot a disk `install` put the system on (UEFI firmware, no ISO)
 #   CPUS=2 ./run.sh              how many CPUs (default 4)
+#   MEM=2G ./run.sh              how much RAM (default 1G; games want more)
+#   AUDIO=pa ./run.sh            another QEMU sound driver (pipewire is the default; none: silent)
+#   DISPLAY_BACKEND=sdl ./run.sh another QEMU display (gtk is the default; gtk,gl=on also works)
 # With out/software built (python3 software/build.py), it also serves that to Software.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")" && pwd)"
-display=(-display gtk)
+arch="${KP2_ARCH:-x86_64}"
+# DISPLAY_BACKEND=gtk (default), sdl, or anything QEMU's -display takes:
+# DISPLAY_BACKEND=gtk,gl=on ./run.sh
+display=(-display "${DISPLAY_BACKEND:-gtk}")
 boot=(-cdrom "$root/out/kernelproject2.iso")
 disk=()
+text=0
 if [[ -f "$root/out/disk.img" ]]; then
     disk=(-drive "file=$root/out/disk.img,if=none,id=home,format=raw" -device virtio-blk-pci,drive=home,disable-legacy=on)
 fi
@@ -20,14 +28,72 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --text)
             display=(-display none -fw_cfg name=opt/kernelproject2/cmdline,string=text)
+            text=1
             shift ;;
         --installed)
             boot=(-bios /usr/share/ovmf/OVMF.fd)
             disk=(-drive "file=$2,if=none,id=home,format=raw" -device virtio-blk-pci,drive=home,disable-legacy=on)
             shift 2 ;;
+        --vscode)
+            # Screen goes to a websocket VNC server; noVNC (out/novnc) shows it in a browser tab,
+            # e.g. VSCodium's Simple Browser at http://localhost:6080/vnc.html?autoconnect=1&port=5700
+            if [[ ! -f "$root/out/novnc/vnc.html" ]]; then
+                echo "noVNC missing: download https://github.com/novnc/noVNC (v1.5.0) into out/novnc" >&2
+                exit 1
+            fi
+            display=(-display none -vnc localhost:0,websocket=5700)
+            python3 -m http.server 6080 --bind 127.0.0.1 --directory "$root/out/novnc" >/dev/null 2>&1 &
+            web_pid=$!
+            trap 'kill $web_pid 2>/dev/null' EXIT
+            echo "Open in VSCodium (Ctrl+Shift+P > Simple Browser: Show):"
+            echo "  http://localhost:6080/vnc.html?autoconnect=1&port=5700&resize=scale"
+            shift ;;
+        --arch)
+            arch="$2"
+            shift 2 ;;
         *) break ;;
     esac
 done
+
+# aarch64: there is no boot archive yet, so boot the kernel alone from the FAT directory QEMU
+# exposes as a disk, through the aarch64 UEFI firmware.
+if [[ "$arch" == "aarch64" ]]; then
+    firmware="${AARCH64_FIRMWARE:-/usr/share/qemu/edk2-aarch64-code.fd}"
+    if [[ ! -f "$firmware" ]]; then
+        echo "No aarch64 UEFI firmware at $firmware (set AARCH64_FIRMWARE)" >&2
+        exit 1
+    fi
+    if [[ ! -d "$root/out/arm" ]]; then
+        echo "Run: KP2_ARCH=aarch64 ./build.sh" >&2
+        exit 1
+    fi
+    arm_args=()
+    for arg in "$@"; do
+        if [[ "$arg" != "--text" ]]; then arm_args+=("$arg"); fi
+    done
+    if (( text )) || [[ "${SERIAL:-file}" == stdio ]]; then
+        serial=(-serial stdio)
+    else
+        serial=(-serial "file:$root/out/serial.log")
+        echo "Serial log: $root/out/serial.log"
+    fi
+    if (( text )); then
+        display=(-display none)
+    else
+        display=(-display "${DISPLAY_BACKEND:-gtk}" -device virtio-gpu-pci)
+    fi
+    if (( text )); then
+        echo "QEMU: aarch64 virt, ${CPUS:-1} CPUs, ${MEM:-1G} RAM, serial only"
+    else
+        echo "QEMU: aarch64 virt, ${CPUS:-1} CPUs, ${MEM:-1G} RAM, display ${DISPLAY_BACKEND:-gtk}"
+    fi
+    qemu-system-aarch64 -M virt -cpu max -m "${MEM:-1G}" -smp "${CPUS:-1}" \
+        -bios "$firmware" \
+        -drive "file=fat:rw:$root/out/arm,format=raw,if=none,id=esp" \
+        -device virtio-blk-pci,drive=esp \
+        "${serial[@]}" -no-reboot "${display[@]}" "${arm_args[@]}"
+    exit
+fi
 # Software's packages (software/build.py), served where the guest looks for them: port 8086 here,
 # which QEMU's user network shows the guest as 10.0.2.2:8086. Stopped again with QEMU.
 if [[ -f "$root/out/software/index" ]] && ! (exec 3<>/dev/tcp/127.0.0.1/8086) 2>/dev/null; then
@@ -37,9 +103,25 @@ if [[ -f "$root/out/software/index" ]] && ! (exec 3<>/dev/tcp/127.0.0.1/8086) 2>
 fi
 # KVM when this machine lets us use it (much faster: OpenGL and Vulkan are drawn by the
 # processor), else QEMU's emulation. On Ubuntu: sudo usermod -aG kvm $USER, then log in again.
-accel=(-accel tcg)
-[[ -r /dev/kvm && -w /dev/kvm ]] && accel=(-accel kvm -accel tcg)
-qemu-system-x86_64 -M q35 "${accel[@]}" -m 1G -smp "${CPUS:-4}" "${boot[@]}" \
-    -device virtio-tablet-pci,disable-legacy=on \
+# -cpu max works with both: without it QEMU's default qemu64 hides SSE4/AVX from the guest.
+if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+    accel=(-accel kvm -accel tcg)
+    how="KVM"
+else
+    accel=(-accel tcg)
+    how="TCG (no usable /dev/kvm: slow; add yourself to the kvm group)"
+fi
+# The GUI saves the serial log to a file, so a paused or scrolled terminal can't stall QEMU.
+serial=(-serial stdio)
+if (( ! text )) && [[ "${SERIAL:-file}" != stdio ]]; then
+    serial=(-serial "file:$root/out/serial.log")
+    echo "Serial log: $root/out/serial.log"
+fi
+echo "QEMU: $how, ${CPUS:-4} CPUs, ${MEM:-1G} RAM, display ${DISPLAY_BACKEND:-gtk}"
+# Sound: a virtio sound card, played through PipeWire (AUDIO=pa, alsa, ... for another of QEMU's
+# audio drivers; AUDIO=none for a silent card).
+sound=(-audiodev "${AUDIO:-pipewire},id=snd0" -device virtio-sound-pci,audiodev=snd0)
+qemu-system-x86_64 -M q35 "${accel[@]}" -cpu max -m "${MEM:-1G}" -smp "${CPUS:-4}" "${boot[@]}" \
+    -device virtio-tablet-pci,disable-legacy=on "${sound[@]}" \
     -netdev user,id=n0 -device virtio-net-pci,netdev=n0,disable-legacy=on \
-    -serial stdio -no-reboot "${display[@]}" "${disk[@]}" "$@"
+    "${serial[@]}" -no-reboot "${display[@]}" "${disk[@]}" "$@"

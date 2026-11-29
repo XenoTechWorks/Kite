@@ -86,6 +86,8 @@ fn read_file(file: &OpenFile, buf: &mut [u8], at: Option<u64>) -> SysResult {
             // Terminals are opened as Handle::Tty; only an O_PATH descriptor gets here.
             Type::Device(Device::Console | Device::Tty | Device::Ptmx | Device::Pts(_)) => Err(EBADF),
             Type::Device(Device::Null) => Ok(0),
+            // Sound only plays (no recording yet); the mixer is all ioctls.
+            Type::Device(Device::Dsp | Device::Mixer) => Err(EINVAL),
             Type::Device(Device::Disk(disk)) => {
                 let mut offset = file.offset.lock();
                 let n = disk_io(disk as usize, at.unwrap_or(*offset), buf.len(), |sector, len| {
@@ -214,6 +216,7 @@ fn write_file(file: &OpenFile, data: &[u8], at: Option<u64>) -> SysResult {
             Type::Symlink => Err(EINVAL),
             Type::Socket => Err(ENXIO),
             Type::Device(Device::Console | Device::Tty | Device::Ptmx | Device::Pts(_)) => Err(EBADF),
+            Type::Device(Device::Dsp) => crate::audio::write(data, nonblocking(file)),
             Type::Device(Device::Clipboard) => {
                 // A write at the start replaces what was there; later writes add to it.
                 let mut clip = fs::CLIPBOARD.lock();
@@ -403,6 +406,7 @@ pub fn open_path(path: &str, flags: u32, mode: u32) -> SysResult {
     let handle = match node.kind_of() {
         _ if flags & O_PATH != 0 => Handle::Node(node),
         Type::Device(Device::Window) => Handle::Window(crate::console::open_window().ok_or(ENXIO)?),
+        Type::Device(Device::Dsp) if !crate::drivers::virtio_snd::present() => return Err(ENODEV),
         Type::Device(Device::Console) => Handle::Tty(crate::tty::console(), node),
         Type::Device(Device::Tty) => {
             let tty = p.ctty.clone().ok_or(ENXIO)?;
@@ -540,6 +544,8 @@ fn rdev(node: &Node) -> u64 {
         Type::Device(Device::Zero) => makedev(1, 5),
         Type::Device(Device::Random) => makedev(1, 9),
         Type::Device(Device::Clipboard) => makedev(10, 240),
+        Type::Device(Device::Dsp) => makedev(14, 3),
+        Type::Device(Device::Mixer) => makedev(14, 0),
         _ => 0,
     }
 }
@@ -685,6 +691,11 @@ pub fn ioctl(fd: i32, request: u32, arg: u64) -> SysResult {
         return super::net::net_ioctl(&file.handle, request, arg);
     }
     if let Handle::Node(node) = &file.handle {
+        match node.kind_of() {
+            fs::Type::Device(Device::Dsp) => return crate::audio::dsp_ioctl(request, arg),
+            fs::Type::Device(Device::Mixer) => return crate::audio::mixer_ioctl(request, arg),
+            _ => {}
+        }
         if let fs::Type::Device(Device::Disk(disk)) = node.kind_of() {
             const BLKGETSIZE64: u32 = 0x80081272;
             const BLKSSZGET: u32 = 0x1268;
@@ -1319,6 +1330,7 @@ fn readiness(fd: i32) -> i16 {
 pub fn file_readiness(file: &OpenFile) -> i16 {
     match &file.handle {
         Handle::Node(n) => match n.kind_of() {
+            fs::Type::Device(Device::Dsp) => if crate::audio::writable() { POLLOUT } else { 0 },
             _ => POLLIN | POLLOUT,
         },
         Handle::PipeRead(pipe) => {

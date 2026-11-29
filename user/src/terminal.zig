@@ -21,6 +21,71 @@ const O_NOCTTY = 0o400;
 const SIGHUP = 1;
 
 const shell = "/bin/kpsh";
+const view = @import("terminal/view.zig");
+
+var envp: [*:null]const ?[*:0]const u8 = undefined;
+/// The graphical Terminal understands xterm's codes: it sets TERM to say so.
+pub var term_name: ?[*:0]const u8 = null;
+var env_copy: [256:null]?[*:0]const u8 = undefined;
+
+fn childEnv() [*:null]const ?[*:0]const u8 {
+    const name = term_name orelse return envp;
+    var n: usize = 0;
+    var i: usize = 0;
+    while (envp[i]) |e| : (i += 1) {
+        if (std.mem.startsWith(u8, std.mem.span(e), "TERM=")) continue;
+        if (n + 2 >= env_copy.len) break;
+        env_copy[n] = e;
+        n += 1;
+    }
+    env_copy[n] = name;
+    env_copy[n + 1] = null;
+    return &env_copy;
+}
+
+/// A pseudo-terminal: its master end and its number (for /dev/pts/N).
+fn openPty() ?[2]i32 {
+    const master = openFd("/dev/ptmx", sys.O_RDWR | O_NOCTTY | sys.O_CLOEXEC) orelse return null;
+    var unlock: i32 = 0;
+    var number: u32 = 0;
+    if (ioctl(master, TIOCSPTLCK, @intFromPtr(&unlock)) != .ok or ioctl(master, TIOCGPTN, @intFromPtr(&number)) != .ok) {
+        rt.err.write("terminal: can't set up a pseudo-terminal\n");
+        return null;
+    }
+    return .{ master, @intCast(number) };
+}
+
+var inside_buf: [32]u8 = undefined;
+
+fn insidePath(number: i32) [*:0]const u8 {
+    const p = std.fmt.bufPrintSentinel(&inside_buf, "/dev/pts/{d}", .{number}, 0) catch return "/dev/pts/0";
+    return p.ptr;
+}
+
+/// Starts the shell (or `command`, through it) on the pseudo-terminal's inside end.
+fn spawnShell(inside: [*:0]const u8, command: ?[*:0]const u8) usize {
+    const pid = sys.syscall0(sys.nr.fork);
+    if (pid == 0) {
+        _ = sys.syscall0(112); // setsid
+        const tty = openFd(inside, sys.O_RDWR) orelse sys.exit(127);
+        _ = ioctl(tty, TIOCSCTTY, 0);
+        for (0..3) |fd| _ = sys.syscall2(sys.nr.dup2, @bitCast(@as(isize, tty)), fd);
+        if (tty > 2) sys.close(tty);
+        const interactive = [_:null]?[*:0]const u8{ "-kpsh", null };
+        const one = [_:null]?[*:0]const u8{ "kpsh", "-c", command, null };
+        const argv: [*:null]const ?[*:0]const u8 = if (command != null) &one else &interactive;
+        // TERMINAL_SHELL picks another shell (for trying Terminal on a Linux PC).
+        var sh_buf: [256]u8 = undefined;
+        var sh: [*:0]const u8 = shell;
+        if (rt.getenv("TERMINAL_SHELL")) |o| {
+            if (std.fmt.bufPrintSentinel(&sh_buf, "{s}", .{o}, 0)) |z| sh = z.ptr else |_| {}
+        }
+        _ = sys.syscall3(sys.nr.execve, @intFromPtr(sh), @intFromPtr(argv), @intFromPtr(childEnv()));
+        rt.complain("terminal", std.mem.span(sh), 2);
+        sys.exit(127);
+    }
+    return pid;
+}
 
 fn ioctl(fd: i32, request: usize, arg: usize) sys.Result {
     return sys.check(sys.syscall3(sys.nr.ioctl, @bitCast(@as(isize, fd)), request, arg));
@@ -47,14 +112,21 @@ pub fn main(args: rt.Args) u8 {
             return 2;
         }
     };
-    const window = openFd("/dev/window", sys.O_RDWR | sys.O_CLOEXEC) orelse return 1;
-    // Title and size (xterm's "resize" window operation): 90 x 26 cells.
     var title_buf: [200]u8 = undefined;
     const title = if (command) |c| blk: {
         const words = std.mem.span(c);
         const program = std.mem.sliceTo(words, ' ');
         break :blk program[if (std.mem.lastIndexOfScalar(u8, program, '/')) |i| i + 1 else 0..];
     } else "Terminal";
+
+    // Inside a Wayland compositor (Lumen), Terminal draws the text itself (terminal/view.zig).
+    envp = args.envp;
+    var title_z: [104]u8 = undefined;
+    const tz: [:0]const u8 = std.fmt.bufPrintSentinel(&title_z, "{s}", .{title[0..@min(title.len, 100)]}, 0) catch "Terminal";
+    if (view.run(tz, command, openPty, insidePath, spawnShell)) |code| return code;
+
+    const window = openFd("/dev/window", sys.O_RDWR | sys.O_CLOEXEC) orelse return 1;
+    // Title and size (xterm's "resize" window operation): 90 x 26 cells.
     rt.writeAll(window, std.fmt.bufPrint(&title_buf, "\x1b]2;{s}\x07\x1b[8;26;90t", .{title[0..@min(title.len, 100)]}) catch "");
 
     const master = openFd("/dev/ptmx", sys.O_RDWR | O_NOCTTY | sys.O_CLOEXEC) orelse return 1;

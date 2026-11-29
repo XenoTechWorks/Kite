@@ -1,0 +1,220 @@
+//! settings: System Settings. About this computer (the system, processor, memory, up time), the
+//! network (this computer's address, the gateway and DNS server it uses, as the kernel has them),
+//! the computer's name, the date and time, and which desktop starts: Lumen, or Vela, the backup.
+
+const std = @import("std");
+const rt = @import("lib/rt.zig");
+const gui = @import("lib/gui.zig");
+const net = @import("lib/net.zig");
+const desktop = @import("lib/desktop.zig");
+const sys = rt.sys;
+pub const _start = rt._start;
+comptime {
+    _ = _start;
+}
+pub const panic = std.debug.FullPanic(rt.panicHandler);
+
+var up_label: *gui.Widget = undefined;
+var clock_label: *gui.Widget = undefined;
+var ip_entry: *gui.Widget = undefined;
+var mask_entry: *gui.Widget = undefined;
+var gw_entry: *gui.Widget = undefined;
+var dns_entry: *gui.Widget = undefined;
+var net_status: *gui.Widget = undefined;
+var name_entry: *gui.Widget = undefined;
+var name_status: *gui.Widget = undefined;
+var desk_label: *gui.Widget = undefined;
+
+fn readFile(path: [*:0]const u8, buf: []u8) []const u8 {
+    const fd: i32 = switch (sys.open(path, sys.O_RDONLY, 0)) {
+        .ok => |f| @intCast(f),
+        .err => return "",
+    };
+    defer sys.close(fd);
+    return switch (sys.read(fd, buf)) {
+        .ok => |n| buf[0..n],
+        .err => "",
+    };
+}
+
+/// A "key : value" line of /proc/cpuinfo, or of /proc/meminfo with ':'.
+fn infoField(text: []const u8, key: []const u8) []const u8 {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, key)) continue;
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+        return std.mem.trim(u8, line[colon + 1 ..], " \t");
+    }
+    return "";
+}
+
+fn ipText(buf: []u8, ip: net.Ip) []const u8 {
+    return net.format(buf, ip);
+}
+
+fn tick(_: *gui.App, _: ?*anyopaque) void {
+    var buf: [64]u8 = undefined;
+    const up = std.fmt.parseInt(u64, std.mem.sliceTo(readFile("/proc/uptime", &buf), '.'), 10) catch 0;
+    var t: [96]u8 = undefined;
+    gui.setText(up_label, std.fmt.bufPrint(&t, "Up for {d} h {d} min", .{ up / 3600, up % 3600 / 60 }) catch "");
+    // The date and time (the clock is UTC).
+    var ts: [2]i64 = .{ 0, 0 };
+    _ = sys.syscall2(228, 0, @intFromPtr(&ts)); // CLOCK_REALTIME
+    const now: u64 = @intCast(@max(ts[0], 0));
+    const days = now / 86400;
+    const z = days + 719468;
+    const era = z / 146097;
+    const doe = z - era * 146097;
+    const yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const mp = (5 * doy + 2) / 153;
+    const day = doy - (153 * mp + 2) / 5 + 1;
+    const month = if (mp < 10) mp + 3 else mp - 9;
+    const year = yoe + era * 400 + @intFromBool(month <= 2);
+    gui.setText(clock_label, std.fmt.bufPrint(&t, "{d}-{d:0>2}-{d:0>2}  {d:0>2}:{d:0>2}:{d:0>2} UTC", .{ year, month, day, now % 86400 / 3600, now % 3600 / 60, now % 60 }) catch "");
+}
+
+fn showNetwork() void {
+    const s = net.settings() orelse {
+        gui.setText(net_status, "The network isn't set up.");
+        return;
+    };
+    var buf: [32]u8 = undefined;
+    gui.setText(ip_entry, ipText(&buf, s.ip));
+    gui.setText(mask_entry, ipText(&buf, s.netmask));
+    gui.setText(gw_entry, ipText(&buf, s.gateway));
+    gui.setText(dns_entry, ipText(&buf, s.dns));
+    var m: [64]u8 = undefined;
+    gui.setText(net_status, std.fmt.bufPrint(&m, "Card {x:0>2}:{x:0>2}:{x:0>2}:{x:0>2}:{x:0>2}:{x:0>2}", .{ s.mac[0], s.mac[1], s.mac[2], s.mac[3], s.mac[4], s.mac[5] }) catch "");
+}
+
+fn applyNetwork(_: *gui.App, _: ?*anyopaque) void {
+    var s = net.settings() orelse return;
+    const fields = [_]struct { w: *gui.Widget, ip: *net.Ip, what: []const u8 }{
+        .{ .w = ip_entry, .ip = &s.ip, .what = "address" },
+        .{ .w = mask_entry, .ip = &s.netmask, .what = "netmask" },
+        .{ .w = gw_entry, .ip = &s.gateway, .what = "gateway" },
+        .{ .w = dns_entry, .ip = &s.dns, .what = "DNS server" },
+    };
+    for (fields) |f| {
+        f.ip.* = net.parseIp(gui.getText(f.w)) orelse {
+            var m: [64]u8 = undefined;
+            gui.setText(net_status, std.fmt.bufPrint(&m, "That {s} isn't an address like 10.0.2.15.", .{f.what}) catch "");
+            return;
+        };
+    }
+    gui.setText(net_status, if (net.setSettings(s)) "Saved." else "The kernel didn't take those (only root can change them).");
+}
+
+fn applyName(_: *gui.App, _: ?*anyopaque) void {
+    const name = std.mem.trim(u8, gui.getText(name_entry), " ");
+    if (name.len == 0 or name.len > 64) {
+        gui.setText(name_status, "A name is 1 to 64 letters.");
+        return;
+    }
+    switch (sys.check(sys.syscall2(170, @intFromPtr(name.ptr), name.len))) { // sethostname
+        .ok => gui.setText(name_status, "Saved."),
+        .err => |e| gui.setText(name_status, sys.errorText(e)),
+    }
+}
+
+fn showDesktop() void {
+    var t: [96]u8 = undefined;
+    const d = desktop.chosen();
+    gui.setText(desk_label, std.fmt.bufPrint(&t, "Starts with {s}{s}.", .{ d.name(), if (d == .vela) " (the backup)" else "" }) catch "");
+}
+
+fn useLumen(_: *gui.App, _: ?*anyopaque) void {
+    desktop.choose(.lumen);
+    showDesktop();
+}
+
+fn useVela(_: *gui.App, _: ?*anyopaque) void {
+    desktop.choose(.vela);
+    showDesktop();
+}
+
+fn row(app: *gui.App, label: []const u8, w: *gui.Widget) *gui.Widget {
+    const l = app.label(label, .{ .dim = true });
+    w.expand = true;
+    return app.hbox(.{ .spacing = 10 }, &.{ l, w });
+}
+
+pub fn main(_: rt.Args) u8 {
+    const app = gui.App.init("Settings") orelse {
+        rt.err.write("settings: can't open a window\n");
+        return 1;
+    };
+    var buf: [65536]u8 = undefined;
+    var t: [256]u8 = undefined;
+
+    // About.
+    var uts: [6][65]u8 = undefined;
+    _ = sys.syscall1(sys.nr.uname, @intFromPtr(&uts));
+    const system = app.label(std.fmt.bufPrint(&t, "{s} {s}", .{ std.mem.sliceTo(&uts[0], 0), std.mem.sliceTo(&uts[2], 0) }) catch "KernelProject2", .{ .size = 18 });
+    const cpuinfo = readFile("/proc/cpuinfo", &buf);
+    var cpus: usize = 0;
+    var lines = std.mem.splitScalar(u8, cpuinfo, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "processor")) cpus += 1;
+    }
+    var t2: [256]u8 = undefined;
+    const cpu = app.label(std.fmt.bufPrint(&t2, "{s}, {d} CPU{s}", .{ infoField(cpuinfo, "model name"), cpus, if (cpus == 1) "" else "s" }) catch "", .{});
+    var mbuf: [2048]u8 = undefined;
+    const meminfo = readFile("/proc/meminfo", &mbuf);
+    var t3: [96]u8 = undefined;
+    const kib = std.fmt.parseInt(u64, std.mem.trimEnd(u8, infoField(meminfo, "MemTotal"), " kB"), 10) catch 0;
+    const mem = app.label(std.fmt.bufPrint(&t3, "{d} MiB of memory", .{kib / 1024}) catch "", .{});
+    up_label = app.label("", .{ .dim = true });
+    clock_label = app.label("", .{ .dim = true });
+
+    // Network.
+    ip_entry = app.entry("10.0.2.15");
+    mask_entry = app.entry("255.255.255.0");
+    gw_entry = app.entry("10.0.2.2");
+    dns_entry = app.entry("10.0.2.3");
+    net_status = app.label("", .{ .dim = true });
+
+    // Name.
+    name_entry = app.entry("kernelproject2");
+    var hbuf: [80]u8 = undefined;
+    gui.setText(name_entry, std.mem.trim(u8, readFile("/proc/sys/kernel/hostname", &hbuf), " \n"));
+    name_status = app.label("", .{ .dim = true });
+
+    desk_label = app.label("", .{});
+
+    const about = app.vbox(.{ .spacing = 8, .expand = true }, &.{
+        app.label("About this computer", .{ .size = 15, .dim = true }),
+        system,
+        cpu,
+        mem,
+        up_label,
+        clock_label,
+        app.separator(),
+        app.label("Desktop", .{ .size = 15, .dim = true }),
+        desk_label,
+        app.hbox(.{ .spacing = 8 }, &.{ app.button("Lumen", .{ .f = useLumen }), app.button("Vela (backup)", .{ .f = useVela }) }),
+        app.label("Takes effect the next time the computer starts.", .{ .dim = true }),
+    });
+    const network = app.vbox(.{ .spacing = 8, .expand = true }, &.{
+        app.label("Network", .{ .size = 15, .dim = true }),
+        row(app, "Address", ip_entry),
+        row(app, "Netmask", mask_entry),
+        row(app, "Gateway", gw_entry),
+        row(app, "DNS server", dns_entry),
+        app.hbox(.{ .spacing = 8 }, &.{ net_status, app.spacer(), app.suggestedButton("Apply", .{ .f = applyNetwork }) }),
+        app.separator(),
+        app.label("Computer name", .{ .size = 15, .dim = true }),
+        name_entry,
+        app.hbox(.{ .spacing = 8 }, &.{ name_status, app.spacer(), app.button("Rename", .{ .f = applyName }) }),
+    });
+    const root = app.vbox(.{ .padding = 22, .spacing = 14 }, &.{
+        app.label("Settings", .{ .size = 22 }),
+        app.hbox(.{ .spacing = 24 }, &.{ about, app.separator(), network }),
+    });
+    showNetwork();
+    showDesktop();
+    tick(app, null);
+    app.every(1000, .{ .f = tick });
+    return app.run(root, 820, 0);
+}

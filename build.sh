@@ -3,7 +3,7 @@
 #
 #   ./build.sh          build the kernel, the programs, the boot archive and the ISO
 #
-# Needs: Rust nightly (rustup), Zig 0.17, gcc, cpio, xorriso, and Limine's binaries (see README).
+# Needs: Rust nightly (rustup), Zig 0.17, Go (for the Go programs; skipped without it), gcc, cpio, xorriso, and Limine's binaries (see README).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")" && pwd)"
@@ -15,6 +15,25 @@ zig="${ZIG:-$HOME/tools/zig-x86_64-linux-0.17.0/zig}"
 limine="${LIMINE_DIR:-$HOME/tools/limine}"
 
 step() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
+
+arch="${KP2_ARCH:-x86_64}"
+
+# aarch64 is a bring-up target for now: the kernel boots and reports what the bootloader gave it,
+# but the programs are still x86-64 (and the Windows layer is x86-only), so there is no boot
+# archive yet. It boots from a FAT directory QEMU exposes as a disk, not from an ISO.
+if [[ "$arch" == "aarch64" ]]; then
+    step "kernel (aarch64)"
+    (cd "$root/kernel" && cargo build --release --quiet --target aarch64-unknown-none)
+    kernel="$root/kernel/target/aarch64-unknown-none/release/kernel"
+    arm="$out/arm"
+    rm -rf "$arm"
+    mkdir -p "$arm/EFI/BOOT" "$arm/boot"
+    cp "$kernel" "$arm/boot/kernel"
+    cp "$limine/BOOTAA64.EFI" "$arm/EFI/BOOT/"
+    cp "$root/limine.aarch64.conf" "$arm/limine.conf"
+    step "done: $arm (boot with: ./run.sh --arch aarch64)"
+    exit 0
+fi
 
 step "kernel"
 (cd "$root/kernel" && cargo build --release --quiet)
@@ -31,7 +50,7 @@ find "$stage" -type f -exec chmod 644 {} +
 mkdir -p "$stage/usr"
 ln -s ../bin "$stage/usr/bin"
 ln -s ../sbin "$stage/usr/sbin"
-for program in init kpsh ls cat echo uname fileops kpfetch clock textclock widgets calc files edit textedit eyes gzip tar zip pkg users ping ifconfig host nc doom terminal vela install pictures software head tail printf; do
+for program in init kpsh ls cat echo uname fileops kpfetch clock textclock widgets calc files edit textedit eyes gzip tar zip pkg users ping ifconfig host nc doom terminal vela lumen install pictures software sysmon settings desktop-settings play head tail printf; do
     dest="$stage/bin/$program"
     [[ $program == init ]] && dest="$stage/sbin/init"
     "$zig" build-exe "$root/user/src/$program.zig" -target x86_64-linux-none -O ${ZIG_MODE:-ReleaseSmall} -fstrip \
@@ -44,6 +63,15 @@ ln -sf zip "$stage/bin/unzip"
 for name in id whoami su login useradd passwd; do ln -sf users "$stage/bin/$name"; done
 chmod 600 "$stage/etc/shadow"
 ln -sf kpsh "$stage/bin/sh"
+
+step "Go programs (the panel, Polaris, claude-chat, sketch)"
+if command -v go >/dev/null; then
+    for program in panel sketch polaris claude-chat agents; do
+        (cd "$root/go" && CGO_ENABLED=0 go build -mod=vendor -p 2 -trimpath -ldflags="-s -w" -o "$stage/bin/$program" "./cmd/$program")
+    done
+else
+    echo "    no Go here: skipping the panel, Polaris, claude-chat and sketch (Lumen runs without a panel)"
+fi
 
 step "Linux test programs (built with gcc, copied in unchanged)"
 gcc -O2 -static -o "$stage/bin/hello-static" "$root/tests/hello.c"
@@ -58,6 +86,20 @@ add_host_program() {
     done
 }
 add_host_program "$stage/bin/hello-dynamic"
+# The C library's other parts, which programs installed later (pkg install, agents install)
+# expect to find, whether or not anything copied in here needs them. `pkg install` treats Ubuntu's
+# libc6 as already here, so every library libc6 ships has to be (libmvec: chocolate-doom).
+for lib in libm.so.6 libmvec.so.1 libpthread.so.0 libdl.so.2 librt.so.1 libresolv.so.2 libanl.so.1 \
+           libutil.so.1 libnsl.so.1 libBrokenLocale.so.1 libc_malloc_debug.so.0 libnss_files.so.2 \
+           libnss_dns.so.2 libthread_db.so.1 libgcc_s.so.1 libstdc++.so.6; do
+    for dir in /usr/lib /lib/x86_64-linux-gnu /usr/lib/x86_64-linux-gnu /usr/lib64; do
+        if [[ -e "$dir/$lib" ]]; then
+            mkdir -p "$stage$dir"
+            cp -L "$dir/$lib" "$stage$dir/"
+            break
+        fi
+    done
+done
 gcc -O2 -o "$stage/bin/signal-test" "$root/tests/signals.c"
 gcc -O2 -pthread -o "$stage/bin/thread-test" "$root/tests/threads.c"
 gcc -O2 -o "$stage/bin/anonmem-test" "$root/tests/anonmem.c"
@@ -72,24 +114,31 @@ gcc -O2 -static -o "$stage/bin/spin" "$root/tests/spin.c"
 
 step "Windows layer (winload) and Windows test programs"
 g++ -std=c++20 -O2 -static -fno-exceptions -fno-rtti -Wall -Wextra -o "$stage/bin/winload" "$root"/windows/src/*.cpp
-# Each test twice: against msvcrt.dll (mingw's default) and against the UCRT (ucrtbase.dll, what
-# Visual Studio uses). This GCC has no -mcrtdll, so a specs file swaps the runtime library.
-ucrt_specs="$HOME/.cache/kernelproject2/ucrt.specs"
-mkdir -p "$(dirname "$ucrt_specs")"
-x86_64-w64-mingw32-gcc -dumpspecs | sed 's/-lmsvcrt/-lucrt/g' > "$ucrt_specs"
-for program in hello winapi files threads; do
-    x86_64-w64-mingw32-gcc -O2 -o "$stage/bin/$program.exe" "$root/tests/windows/$program.c"
-    x86_64-w64-mingw32-gcc -O2 -specs="$ucrt_specs" -D_UCRT -o "$stage/bin/$program-ucrt.exe" "$root/tests/windows/$program.c"
-done
-# A DLL and a program that uses it (linked, and through LoadLibrary).
-x86_64-w64-mingw32-gcc -O2 -shared -o "$stage/bin/mathlib.dll" -Wl,--out-implib,"$out/libmathlib.a" "$root/tests/windows/mathlib.c"
-x86_64-w64-mingw32-gcc -O2 -o "$stage/bin/dlltest.exe" "$root/tests/windows/dlltest.c" -L"$out" -lmathlib
-# C++ (iostream, containers, exceptions): once with the C++ runtime built in, once using mingw's own
-# libstdc++-6.dll and libgcc_s_seh-1.dll, copied in unchanged.
-x86_64-w64-mingw32-g++ -O2 -static-libgcc -static-libstdc++ -o "$stage/bin/cpp.exe" "$root/tests/windows/cpp.cpp"
-x86_64-w64-mingw32-g++ -O2 -o "$stage/bin/cpp-dll.exe" "$root/tests/windows/cpp.cpp"
-mingw_dlls="$(dirname "$(x86_64-w64-mingw32-g++ -print-file-name=libstdc++-6.dll)")"
-cp "$mingw_dlls/libstdc++-6.dll" "$mingw_dlls/libgcc_s_seh-1.dll" "$stage/bin/"
+# The Windows test programs need mingw-w64 (Void: cross-x86_64-w64-mingw32; Ubuntu:
+# mingw-w64). Without it they're left out, and the rest builds.
+if command -v x86_64-w64-mingw32-gcc >/dev/null; then
+    # Each test twice: against msvcrt.dll (mingw's default) and against the UCRT (ucrtbase.dll, what
+    # Visual Studio uses). This GCC has no -mcrtdll, so a specs file swaps the runtime library.
+    ucrt_specs="$HOME/.cache/kernelproject2/ucrt.specs"
+    mkdir -p "$(dirname "$ucrt_specs")"
+    x86_64-w64-mingw32-gcc -dumpspecs | sed 's/-lmsvcrt/-lucrt/g' > "$ucrt_specs"
+    for program in hello winapi files threads; do
+        x86_64-w64-mingw32-gcc -O2 -o "$stage/bin/$program.exe" "$root/tests/windows/$program.c"
+        x86_64-w64-mingw32-gcc -O2 -specs="$ucrt_specs" -D_UCRT -o "$stage/bin/$program-ucrt.exe" "$root/tests/windows/$program.c"
+    done
+    # A DLL and a program that uses it (linked, and through LoadLibrary).
+    x86_64-w64-mingw32-gcc -O2 -shared -o "$stage/bin/mathlib.dll" -Wl,--out-implib,"$out/libmathlib.a" "$root/tests/windows/mathlib.c"
+    x86_64-w64-mingw32-gcc -O2 -o "$stage/bin/dlltest.exe" "$root/tests/windows/dlltest.c" -L"$out" -lmathlib
+    # C++ (iostream, containers, exceptions): once with the C++ runtime built in, once using mingw's own
+    # libstdc++-6.dll and libgcc_s_seh-1.dll, copied in unchanged.
+    x86_64-w64-mingw32-g++ -O2 -static-libgcc -static-libstdc++ -o "$stage/bin/cpp.exe" "$root/tests/windows/cpp.cpp"
+    x86_64-w64-mingw32-g++ -O2 -o "$stage/bin/cpp-dll.exe" "$root/tests/windows/cpp.cpp"
+    mingw_dlls="$(dirname "$(x86_64-w64-mingw32-g++ -print-file-name=libstdc++-6.dll)")"
+    cp "$mingw_dlls/libstdc++-6.dll" "$mingw_dlls/libgcc_s_seh-1.dll" "$stage/bin/"
+
+else
+    echo "    no mingw-w64 here: skipping the Windows test programs"
+fi
 
 # Real Windows programs downloaded as they are (see README: "Real Windows programs").
 winapps="${WINAPPS:-$HOME/src/winapps}"
@@ -103,6 +152,17 @@ step "git (/usr/bin/git)"
 add_host_program /usr/bin/git
 mkdir -p "$stage/usr/share/git-core"
 cp -r /usr/share/git-core/templates "$stage/usr/share/git-core/"
+# Its https:// (and http://) remotes: helper programs git runs from its exec path.
+git_exec="$(git --exec-path)"
+if [[ -x "$git_exec/git-remote-http" ]]; then
+    mkdir -p "$stage$git_exec"
+    cp -L "$git_exec/git-remote-http" "$stage$git_exec/"
+    for name in git-remote-https git-remote-ftp git-remote-ftps; do ln -sf git-remote-http "$stage$git_exec/$name"; done
+    ldd "$git_exec/git-remote-http" | grep -o '/[^ ]*' | while read -r lib; do
+        mkdir -p "$stage$(dirname "$lib")"
+        cp -L "$lib" "$stage$lib"
+    done
+fi
 
 # curl straight from Ubuntu too: HTTP over our TCP, HTTPS through its own OpenSSL.
 if [[ -x /usr/bin/curl ]]; then
@@ -230,6 +290,20 @@ if [[ -x "$fastfetch" ]]; then
     add_host_program "$fastfetch"
 fi
 
+# Our SDL 2 (sdl2/), which draws on /dev/window: always there, so SDL programs from Ubuntu
+# (`pkg install chocolate-doom`) find it, in both places a program's loader looks, before
+# Ubuntu's own SDL could be linked in.
+if command -v cmake >/dev/null; then
+    step "SDL 2 for /dev/window"
+    sdl_out="$(mktemp -d)"
+    bash "$root/sdl2/build.sh" "$sdl_out"
+    for dir in /lib/x86_64-linux-gnu /usr/lib; do
+        mkdir -p "$stage$dir"
+        cp -L "$sdl_out/libSDL2-2.0.so.0" "$stage$dir/"
+    done
+    rm -rf "$sdl_out"
+fi
+
 # Chocolate Doom, straight from Ubuntu (apt install chocolate-doom freedoom), drawing through
 # our own build of SDL 2 (sdl2/), which puts its windows on /dev/window. Its libraries are worked
 # out with ours in place, so none of Ubuntu's SDL's X11 and Wayland ones come along.
@@ -311,17 +385,19 @@ chmod 1777 "$stage/tmp" 2>/dev/null || true
 step "disk"
 # The disk keeps what's saved in /root between boots, so it's only made when missing
 # (delete out/disk.img to start over).
-# 1 GiB: Software's games and OpenGL/Vulkan (Mesa, with LLVM) are kept there. A smaller disk from
-# before is grown, its files kept (a copy of it is left as out/disk-before-grow.img first).
-disk_size=1024
+# 4 GiB (a sparse file: it takes room only as it fills): Software's games, OpenGL/Vulkan (Mesa,
+# with LLVM), Ubuntu's packages (pkg install) and the coding agents (agents install) are kept
+# there. A smaller disk from before is grown, its files kept (a copy of it is left as
+# out/disk-before-grow.img first).
+disk_size=4096
 if [[ ! -f "$out/disk.img" ]]; then
     mkfs.ext2 -q -L home -d "$root/disk" "$out/disk.img" ${disk_size}M
-    echo "    made out/disk.img (1 GiB ext2)"
+    echo "    made out/disk.img (4 GiB ext2)"
 elif (( $(stat -c %s "$out/disk.img") < disk_size * 1024 * 1024 )); then
     [[ -f "$out/disk-before-grow.img" ]] || cp "$out/disk.img" "$out/disk-before-grow.img"
     e2fsck -fy "$out/disk.img" >/dev/null 2>&1 || true
     truncate -s ${disk_size}M "$out/disk.img"
-    resize2fs -f "$out/disk.img" >/dev/null 2>&1 && echo "    grew out/disk.img to 1 GiB (the old one is out/disk-before-grow.img)"
+    resize2fs -f "$out/disk.img" >/dev/null 2>&1 && echo "    grew out/disk.img to 4 GiB (the old one is out/disk-before-grow.img)"
 fi
 
 step "ISO"
@@ -340,12 +416,40 @@ xorriso -as mkisofs -quiet -R -r -J -b boot/limine/limine-bios-cd.bin -no-emul-b
 step "Software's packages (out/software)"
 # Games and apps for Software to install, made from Ubuntu's packages (see software/packages.toml).
 # Not part of the ISO: run.sh serves them. SKIP_SOFTWARE=1 leaves them as they are.
-if [[ -z "${SKIP_SOFTWARE:-}" ]] && command -v apt-get >/dev/null; then
-    if KP2_STAGE="$stage" python3 "$root/software/build.py" > "$out/software.log" 2>&1; then
+# Off Ubuntu (no apt-get), they're built in an Ubuntu container with podman.
+software_build=()
+if command -v apt-get >/dev/null; then
+    software_build=(python3 "$root/software/build.py")
+elif command -v podman >/dev/null; then
+    software_build=(bash "$root/software/build-in-container.sh")
+fi
+if [[ -z "${SKIP_SOFTWARE:-}" && ${#software_build[@]} -gt 0 ]]; then
+    if KP2_STAGE="$stage" "${software_build[@]}" > "$out/software.log" 2>&1; then
         grep -v '^    [a-z0-9-]*$' "$out/software.log" || true
     else
-        echo "    couldn't build them (see out/software.log); Software will have nothing to offer"
+        echo "    couldn't build them (see out/software.log); the old ones in out/software are kept"
     fi
+elif [[ -z "${SKIP_SOFTWARE:-}" ]]; then
+    echo "    no apt-get or podman here: out/software is left as it was"
+fi
+# Packages leave out the libraries the system had when they were built. If this system no longer
+# has one, every package that needs it fails with "error while loading shared libraries".
+if [[ -f "$out/software/system-libs" ]]; then
+    gone=()
+    while read -r lib; do
+        found=
+        for d in lib/x86_64-linux-gnu usr/lib/x86_64-linux-gnu lib64 lib usr/lib; do
+            [[ -e "$stage/$d/$lib" || -L "$stage/$d/$lib" ]] && { found=1; break; }
+        done
+        [[ -n "$found" ]] || gone+=("$lib")
+    done < "$out/software/system-libs"
+    if [[ ${#gone[@]} -gt 0 ]]; then
+        printf '\033[1;33m    warning:\033[0m out/software was built for a system that had %s, which this one does not:\n' "${#gone[@]} libraries"
+        printf '      %s\n' "${gone[@]}"
+        echo "    build them again (software/build-in-container.sh) or those games won't start"
+    fi
+elif [[ -d "$out/software" ]]; then
+    echo "    out/software predates its system-libs list: build it again to be sure it matches this system"
 fi
 
 step "done: $out/kernelproject2.iso ($(du -h "$out/kernelproject2.iso" | cut -f1))"

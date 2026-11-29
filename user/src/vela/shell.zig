@@ -1,6 +1,7 @@
 //! What Vela's parts share: the font, the list of open windows, starting apps, and the time.
 
 const std = @import("std");
+const rt = @import("../lib/rt.zig");
 const sys = @import("../lib/sys.zig");
 const gui = @import("../lib/gui.zig");
 
@@ -29,6 +30,7 @@ pub fn findWindow(part: []const u8) ?gui.Listed {
 }
 
 const env = [_:null]?[*:0]const u8{
+    rt.library_path,
     "PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/games",
     "HOME=/root",
     "USER=root",

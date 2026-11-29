@@ -243,13 +243,38 @@ hello                                            # the program it brought
 pkg list ; pkg files hello ; pkg remove hello
 ```
 
-- **`.deb`** — a Linux package: an `ar` archive of `control.tar.gz` and `data.tar.gz`, unpacked
-  onto the system. Debian's tools now compress with zstd by default, which we don't read yet; a
-  package built with `dpkg-deb -Zgzip` (what the sample one is) works, and real `dpkg` reads those
-  too.
+- **`.deb`** — a Linux package: an `ar` archive of its control and data parts (gzip, xz or zstd),
+  unpacked onto the system.
 - **`.zip`** — a Windows program kept as it is. It goes into `/opt/NAME`, and each `.exe` gets its
   plain name in `/bin`, so `winapi` runs `/opt/demo/winapi.exe` through the Windows layer.
 - **`.exe`** — one Windows program, into `/bin`.
+
+### Ubuntu's packages
+
+`pkg` also installs Ubuntu 24.04's own packages (main and universe, about 70,000), with what they
+need, downloaded from archive.ubuntu.com:
+
+```sh
+pkg update                    # get Ubuntu's lists (once, and now and then)
+pkg search doom               # find things
+pkg install chocolate-doom freedoom
+chocolate-doom                # it's in /usr/games, on the PATH
+pkg remove chocolate-doom
+```
+
+They're unpacked into Software's store on the disk (`/root/.local/software/NAME`), so they're
+still there after a restart, and linked into place. What the system has itself is never fetched:
+its C library, our SDL 2 (so SDL programs draw on `/dev/window` and play through `/dev/dsp`), and
+Debian's own tools; a package's libraries are linked into `/usr/lib` only when nothing of that
+name is there, so a system library always wins over an older one of Ubuntu's. Maintainer scripts
+don't run. (`lib/apt.zig`.)
+
+### Coding agents
+
+`agents install codex` and `agents install opencode` put OpenAI's Codex CLI and opencode, as their
+makers ship them for Linux, on the disk the same way (`go/cmd/agents`; they're over 200 MiB each,
+too big for the boot image). Codex needs `OPENAI_API_KEY`, opencode one of its providers' keys.
+`claude-chat` talks to Claude (see Lumen, below).
 
 ## Accounts
 
@@ -422,7 +447,7 @@ shell), and you get:
   "Desktop Background…" in the star menu, and it's remembered in `/root/.config/vela.conf`), and
   the apps as icons on it (double-click one);
 - glass, after Windows Vista: the bar, the dock and the menus show the wallpaper behind them,
-  blurred and tinted, with a shine; the apps' icons are KDE's Oxygen icons;
+  blurred and tinted, with a shine; the apps' icons are Papirus (KDE's Oxygen fills in any it lacks);
 - a bar along the top: the orb with the star menu (every app, "Personalize…", and "Leave Vela" to
   go back to the command line; beside them, the games and apps installed with Software),
   a button for each open window (click to bring it forward, again to minimize it), and the clock
@@ -452,6 +477,95 @@ picker); any `.jpg` put there shows up in the picker. They're decoded by our own
 `user/src/lib/jpeg.zig` (baseline JPEG, any color sampling, restart markers; not progressive).
 `jpegcheck` (built on the build machine only) compares its output with another decoder's. `WINDOW_LIST`, `WINDOW_ACTIVATE` and
 `WINDOW_MINIMIZE` are the taskbar's, and desktop windows hear when the windows change.
+
+## Lumen (Wayland)
+
+Lumen is KernelProject2's Wayland compositor (`user/src/lumen/`, Zig), the start of the desktop
+that will replace Vela. Programs that speak Wayland connect to it and show their windows: our own,
+and Linux's (it runs GTK 4 apps unchanged, drawing in software with `GSK_RENDERER=cairo`). It needs
+nothing new from the kernel: it's one window under all others (like Vela's wallpaper), it draws the
+others into it, and it passes on the pointer and keyboard. Leave Vela first, then:
+
+```sh
+lumen               # Lumen and its panel; start apps from the Apps menu
+lumen sketch        # ...and the Go drawing app in it (click to draw; r g b w colors, c clears, q quits)
+```
+
+- It speaks the core protocol (compositor, subsurfaces, shared-memory buffers, output, seat with
+  pointer and keyboard), xdg-shell (windows and popup menus) and xdg-decoration: windows that ask
+  get Lumen's title bar, with minimize, maximize and close buttons; the others (GTK) draw their own. Drag a
+  title bar to move a window, its edges to resize it.
+- Keys: the kernel reports characters, so Lumen turns them back into keys of a US keyboard and
+  hands clients a US keymap.
+- The panel (`go/cmd/panel`, Go), which Lumen starts: a bar along the top with the Apps menu, a
+  button for each window (click to bring it forward, again to minimize it) and the clock. Lumen
+  speaks the two protocols wlroots desktops use for this, so other panels work too:
+  wlr-layer-shell (surfaces fixed to screen edges, which keep windows out of their strip) and
+  wlr-foreign-toplevel-management (the list of windows, to activate, minimize, maximize, close).
+- Our own apps run inside it: the toolkit (`lib/gui`) makes Wayland windows when
+  `$WAYLAND_DISPLAY` is set, which it is for everything Lumen and the panel start
+  (`lib/gui/wayland.zig`; `GUI_BACKEND=window` keeps `/dev/window`, `GUI_FONT` picks the font).
+  Files, Calculator, Text Editor, Software, Pictures and the rest get Lumen's title bar and a
+  button in the panel.
+- Terminal draws its own text inside Lumen (`terminal/view.zig`, with the terminal emulator in
+  `lib/vt.zig`: xterm's codes, 16/256/24-bit colors, the alternate screen for full-screen programs,
+  line drawing, scrollback with the wheel or Shift+Page Up/Down). Select text with the mouse to
+  copy it; Ctrl+Shift+C copies, Ctrl+Shift+V or the middle button pastes. It sets
+  `TERM=xterm-256color`. Outside Lumen it's still the kernel's text window.
+- Copy and paste: Lumen speaks Wayland's clipboard (wl_data_device) and keeps what's copied in the
+  kernel's `/dev/clipboard`, so Wayland apps (GTK too), our own apps and Terminal all share it,
+  inside Lumen and out.
+- The wallpaper is Vela's (the one picked in Personalize); "Next Wallpaper" in the panel's menu
+  changes it, for both.
+- Polaris (`go/cmd/polaris`, Go) is the web browser: an address bar (addresses, or searches that
+  go to DuckDuckGo Lite), back, forward, reload, and pages laid out from their HTML (headings,
+  paragraphs, lists, links, preformatted text, tables as rows, pictures that are pages of their
+  own), over QEMU's network with Go's own HTTP and TLS. No JavaScript or CSS: text-first sites
+  (Wikipedia, text.npr.org, lite.cnn.com, Hacker News) read best.
+- `claude-chat` (`go/cmd/claude-chat`, Go, the official Anthropic SDK) talks with Claude in the
+  terminal. Put an API key in
+  `/root/.config/anthropic/api-key` (or `$ANTHROPIC_API_KEY`). Replies stream in; `/reset`,
+  `/model`, `/effort`; Ctrl+C stops a reply. It uses Claude Opus 5.5 with the API's server-side
+  refusal fallback on.
+- System Monitor (`sysmon`): how busy the processors are and how much memory is used, and every
+  process with its share of a processor, from `/proc` (the kernel counts each CPU's ticks as busy
+  or idle, and each process's); select one to end or force-quit it. Settings (`settings`): about
+  this computer, the network's addresses (changed through the kernel), the computer's name, the
+  date and time, and which desktop starts. Desktop Settings (`desktop-settings`): the wallpaper
+  and accent color (shared with Vela), light or dark title bars, a 12- or 24-hour clock, and the
+  volume. Lumen and the panel pick changes up within a second.
+- Polaris shows pictures in pages (PNG, JPEG, GIF, WebP, loaded after the text), forms (text
+  boxes, buttons and drop-downs, sent with GET or POST; Tab goes from box to box), and centered
+  text. It asks for sites' mobile pages, which read better without CSS.
+- Lumen is the desktop that starts at boot; Vela is the backup, which starts when Lumen isn't
+  installed or can't take the screen (init runs `lumen --session`).
+- Switching: "Switch to Vela" in the panel's menu and "Switch to Lumen" in Vela's star menu change
+  desktops on the spot (the one replaces the other in the same process, so there are never two),
+  and the choice sticks: init starts the desktop `/root/.config/desktop` names (`vela` or
+  `lumen`). "Log Out" in the panel's menu goes back to the command line.
+- Without `/dev/window` (on a Linux PC, say), or with `LUMEN_HEADLESS=1`, it draws into memory and
+  takes commands on its standard input (`motion X Y`, `press 1`, `release 1`, `key c`,
+  `shot file.ppm`, `quit`), which is how it's tested against real Linux clients.
+- `go/wayland` is a Wayland client in pure Go (no cgo, no libwayland): windows, layer surfaces,
+  the window list; `go/ui` draws text (golang.org/x/image, vendored) and icons. `build.sh` builds
+  the Go programs when Go is installed.
+
+## Sound
+
+`run.sh` gives QEMU a virtio sound card, played through PipeWire (`AUDIO=pa ./run.sh` for
+PulseAudio, `AUDIO=none` for a silent one). The kernel drives it (`drivers/virtio_snd.rs`) and
+offers OSS's `/dev/dsp` and `/dev/mixer`, the oldest and simplest Linux sound interface
+(`audio.rs`): programs say how their samples are (8- or 16-bit, mono or stereo, any rate) and
+the kernel resamples them to the card's 48 kHz stereo and applies the volume. Our SDL 2 plays
+through it, so Doom has sound.
+
+```sh
+play --tone 440 1000          # a second of A
+play song.wav                 # PCM WAV files
+play --volume 60              # the volume (also in Desktop Settings)
+```
+
+Recording isn't there yet.
 
 ## Doom
 
@@ -497,7 +611,9 @@ in the star menu's second column too, and stays installed after a restart.
 | Bastet, nSnake, Moon Buggy, nInvaders, Greed | falling blocks, snake, a moon buggy, space invaders, a numbers maze |
 | BSD Games | Tetris, Robots, Worm, Backgammon, Trek and twenty more |
 
-and two apps, nano (a text editor) and CMatrix. From the shell:
+and four apps: nano (a text editor), CMatrix, 3D Cube (the spinning-cube graphics demo, with
+`vkcube` for the Vulkan version), and MangoHud (an FPS and performance overlay for games). From
+the shell:
 
 ```sh
 pkg available           # what there is
@@ -540,6 +656,23 @@ pkg get mesa
 glcube    # a lit, spinning cube with OpenGL
 vkcube    # the same with Vulkan
 ```
+
+It's also in Software as **3D Cube** (install it and press Play), which brings Mesa and runs
+`cube` (the same as `glcube`).
+
+**MangoHud** (in Software, or `pkg get mangohud`) draws the FPS, frame time and other performance
+numbers over a game. Its Vulkan layer is implicit and comes on with `MANGOHUD=1`; for OpenGL it
+preloads its library. In Software, Play runs `vkcube` with it; from the shell, `mangohud GAME`
+runs any game with the overlay:
+
+```sh
+pkg get mangohud
+mangohud vkcube
+```
+
+For Vulkan, the launcher turns off our always-on present layer and enables both layers itself,
+MangoHud first: layers are called in the order they're enabled, and MangoHud has to draw before
+the present layer copies the picture to the window.
 
 Our SDL video driver (`sdl2/SDL_kp2video.c`) supplies both. For OpenGL, an `SDL_GLContext` is an
 OSMesa context bound to a buffer the size of the window, and swapping sends that buffer to the
@@ -595,16 +728,27 @@ In Linux (WSL Ubuntu 24.04 works):
 
 ```sh
 # once: tools
-sudo apt install qemu-system-x86 xorriso cpio gcc g++ gcc-mingw-w64-x86-64
+sudo apt install qemu-system-x86 xorriso cpio gcc g++ cmake gcc-mingw-w64-x86-64
+# (mingw-w64 is only for the Windows test programs: without it they're left out)
 rustup toolchain install nightly --component rust-src --target x86_64-unknown-none
 # Zig 0.17 in ~/tools/zig-x86_64-linux-0.17.0 (or set ZIG=/path/to/zig)
 git clone --depth=1 --branch=v11.2.1-binary https://codeberg.org/Limine/Limine.git ~/tools/limine
 make -C ~/tools/limine
 
 ./build.sh            # out/kernelproject2.iso
-./run.sh              # boot it in a QEMU window (serial log in this terminal)
+./run.sh              # boot it in a QEMU window (serial log: out/serial.log)
+./run.sh --vscode     # screen in a browser tab (VSCodium: Simple Browser) through noVNC in out/novnc
 ./run.sh --text       # no window, no desktop: use the shell right here, over the serial port
 ./run.sh --installed disk.img   # boot a disk `install` set up (UEFI); CPUS=n picks how many CPUs (4)
+```
+
+If the desktop feels slow, check the `QEMU:` line it prints: it should say KVM, not TCG. `CPUS=2`
+often feels smoother than 4 (the kernel has one big lock), and on Wayland `DISPLAY_BACKEND=sdl`
+or `DISPLAY_BACKEND=gtk,gl=on` can help. In a tiling window manager, keep QEMU's window at
+1280x800 (floating) so the guest isn't scaled; `DISPLAY_BACKEND=gtk,zoom-to-fit=off` also stops
+QEMU from scaling it. `MEM=2G` gives Mesa and games more room.
+
+```sh
 python3 tests/smoke.py    # boot, run commands one after another, check the answers
 python3 tests/persist.py  # save files and a git repo, reboot, find them again
 python3 tests/windows.py  # open text and graphical windows, use them with the mouse
@@ -660,7 +804,8 @@ Roughly in order; each step is checked by running a real program.
   the build machine's packages.
 - Window titles are drawn in [Inter](https://rsms.me/inter/) (SIL Open Font License,
   `kernel/src/title-font-LICENSE`), pre-rendered into `kernel/src/title-font.bin`.
-- Vela's icons are from KDE's [Oxygen](https://invent.kde.org/frameworks/oxygen-icons) icon theme
+- Vela's icons are from the [Papirus](https://github.com/PapirusDevelopmentTeam/papirus-icon-theme) icon theme
+  (GPL-3.0, rendered to PNG by `tools/papirus.py` into `rootfs/usr/share/icons/papirus`), with KDE's [Oxygen](https://invent.kde.org/frameworks/oxygen-icons) icon theme
   (LGPL-3.0-or-later; `rootfs/usr/share/icons/oxygen/README` and the license texts beside it).
 - Vela's wallpapers are photos from [Wikimedia Commons](https://commons.wikimedia.org/) under
   CC BY, CC BY-SA and CC0, cropped and scaled; each one's author, license and source page are in

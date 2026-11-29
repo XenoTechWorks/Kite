@@ -58,6 +58,8 @@ class Machine:
         for i, extra in enumerate(extra_disks):
             args += ["-drive", f"file={extra},if=none,id=extra{i},format=raw",
                      "-device", f"virtio-blk-pci,drive=extra{i},disable-legacy=on"]
+        # A sound card that plays to nowhere, so the driver and /dev/dsp are there to test.
+        args += ["-audiodev", "none,id=snd0", "-device", "virtio-sound-pci,audiodev=snd0"]
         args += ["-device", "virtio-tablet-pci,disable-legacy=on",
                  "-netdev", "user,id=n0" + "".join(f",hostfwd=tcp:127.0.0.1:{h}-:{g}" for h, g in forward),
                  "-device", "virtio-net-pci,netdev=n0,disable-legacy=on"]

@@ -7,6 +7,7 @@
 //! file starting with #!/bin/kpsh).
 
 const std = @import("std");
+const lineedit = @import("lib/lineedit.zig");
 const rt = @import("lib/rt.zig");
 const sys = rt.sys;
 pub const _start = rt._start;
@@ -1062,11 +1063,13 @@ pub fn main(args: rt.Args) u8 {
     }
     var buf: [512]u8 = undefined;
     setVar("PWD", cwd(&buf));
+    if (job_control) lineedit.init(getVar("HOME"), ".kpsh_history");
 
     while (true) {
         reapJobs();
         prompt();
-        const n = switch (sys.read(0, line_buf[0 .. line_buf.len - 1])) {
+        // At a terminal, lines are edited (arrow keys, history); otherwise read as they come.
+        const n = if (job_control) lineedit.readLine(&line_buf, &prompt) orelse 0 else switch (sys.read(0, line_buf[0 .. line_buf.len - 1])) {
             .ok => |n| n,
             .err => |e| {
                 if (e == sys.EINTR) continue;

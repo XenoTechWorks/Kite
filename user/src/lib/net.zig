@@ -153,10 +153,51 @@ pub fn accept(listener: i32) ?i32 {
 /// An address written out, or a name looked up with DNS.
 pub fn lookup(host: []const u8) ?Ip {
     if (parseIp(host)) |ip| return ip;
-    const server = (settings() orelse return null).dns;
+    // Names already looked up (a program downloading many files asks for the same one often).
+    for (&cache) |*c| if (c.len > 0 and std.mem.eql(u8, c.name[0..c.len], host)) return c.ip;
+    const server = if (settings()) |st| st.dns else resolvConf() orelse return null;
     var found: [4]Ip = undefined;
-    const n = resolve(host, server, &found) catch return null;
-    return if (n > 0) found[0] else null;
+    // UDP answers can get lost: ask a few times.
+    var tries: usize = 0;
+    while (tries < 3) : (tries += 1) {
+        const n = resolve(host, server, &found) catch continue;
+        if (n == 0) continue;
+        if (host.len <= cache[0].name.len) {
+            const slot = &cache[cache_next % cache.len];
+            cache_next += 1;
+            @memcpy(slot.name[0..host.len], host);
+            slot.len = host.len;
+            slot.ip = found[0];
+        }
+        return found[0];
+    }
+    return null;
+}
+
+var cache: [8]struct { name: [128]u8 = undefined, len: usize = 0, ip: Ip = .{ 0, 0, 0, 0 } } = @splat(.{});
+var cache_next: usize = 0;
+
+/// The first nameserver in /etc/resolv.conf (when the kernel's network settings can't be read:
+/// on a Linux PC, say).
+fn resolvConf() ?Ip {
+    var buf: [2048]u8 = undefined;
+    const fd: i32 = switch (sys.open("/etc/resolv.conf", 0, 0)) {
+        .ok => |f| @intCast(f),
+        .err => return null,
+    };
+    defer sys.close(fd);
+    const n = switch (sys.read(fd, &buf)) {
+        .ok => |n| n,
+        .err => return null,
+    };
+    var lines = std.mem.splitScalar(u8, buf[0..n], '\n');
+    while (lines.next()) |line| {
+        var words = std.mem.tokenizeAny(u8, line, " \t\r");
+        const key = words.next() orelse continue;
+        if (!std.mem.eql(u8, key, "nameserver")) continue;
+        if (parseIp(words.next() orelse continue)) |ip| return ip;
+    }
+    return null;
 }
 
 // ---- DNS ----

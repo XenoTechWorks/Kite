@@ -38,10 +38,12 @@ cache = os.path.expanduser("~/.cache/kernelproject2/software")
 icons = os.path.join(root, "rootfs", "usr", "share", "icons", "oxygen", "48x48")
 libdir = "lib/x86_64-linux-gnu"
 
-# Dependencies never worth fetching: what KernelProject2 has or replaces (the C library, SDL 2), what
-# it can't use (X11, Wayland, GPUs, sound servers), and big optional data (MIDI sound fonts).
+# Dependencies never worth fetching: what KernelProject2 has or replaces (the C library, SDL 2),
+# display/audio stacks its programs cannot use, and big optional data (MIDI sound fonts).  XCB and
+# Wayland libraries are deliberately not skipped: Ubuntu's netsurf-fb links its unused alternative
+# surfaces into the SDL-capable binary, so the dynamic loader still has to find those libraries.
 SKIP = re.compile(r"^(libc6|libgcc-s1|libstdc\+\+6|libsdl2-2\.0-0|libgl|libegl|libgles|libglx|libgbm|mesa|"
-                  r"libx11|libxcb|libxext|libxrandr|libxi|libxcursor|libxfixes|libxss|libxkb|libwayland|"
+                  r"libx11|libxext|libxrandr|libxi|libxcursor|libxfixes|libxss|libxkb|"
                   r"libdecor|libdrm|libpulse|libasound2|libpipewire|libdbus|libsystemd|libudev|libibus|"
                   r"libvulkan|x11-|xkb-data|libjack|debconf|cdebconf|dpkg|perl|fonts-|libllvm|"
                   r".*soundfont.*|wamerican.*|dictionaries-common|miscfiles|emacsen-common)")
@@ -80,6 +82,8 @@ def fetch(debs):
 
 def dependencies(debs):
     """The packages these depend on, all the way down, that might hold a library we need."""
+    if not debs:
+        return []
     text = sh("apt-cache", "depends", "--recurse", "--no-recommends", "--no-suggests", "--no-conflicts",
               "--no-breaks", "--no-replaces", "--no-enhances", "--no-pre-depends", *debs)
     names = {l for l in text.splitlines() if l and not l.startswith((" ", "<"))}
@@ -107,8 +111,16 @@ def in_stage(rel):
     return os.path.lexists(os.path.join(stage, rel))
 
 
+# The libraries packages were built expecting the system to have (written to out/software/system-libs,
+# so build.sh can say when a new system no longer has one and the packages need building again).
+relied_on = set()
+
+
 def has_library(name):
-    return any(in_stage(f"{d}/{name}") for d in ("lib/x86_64-linux-gnu", "usr/lib/x86_64-linux-gnu", "lib64", "lib", "usr/lib"))
+    if any(in_stage(f"{d}/{name}") for d in ("lib/x86_64-linux-gnu", "usr/lib/x86_64-linux-gnu", "lib64", "lib", "usr/lib")):
+        relied_on.add(name)
+        return True
+    return False
 
 
 def files_under(tree):
@@ -124,8 +136,10 @@ def build(name, spec, sdl, built):
     tree = f"{cache}/build/{name}"
     shutil.rmtree(tree, ignore_errors=True)
     os.makedirs(tree)
-    debs = fetch(spec["debs"])
-    version = sh("dpkg-deb", "-f", debs[0], "Version").strip()
+    debs = fetch(spec.get("debs", []))
+    # A package made only of our own files (a launcher for something another package has) has no
+    # .debs to take a version from, so it says its own.
+    version = sh("dpkg-deb", "-f", debs[0], "Version").strip() if debs else spec.get("version", "1.0")
     for deb in debs:
         src = unpacked(deb)
         shutil.copytree(src, tree, symlinks=True, dirs_exist_ok=True)
@@ -179,7 +193,7 @@ def build(name, spec, sdl, built):
     # The libraries its programs need that the system doesn't have, from this machine or from the
     # dependencies' .debs.
     dep_dirs = []
-    for deb in fetch(dependencies(spec["debs"])):
+    for deb in fetch(dependencies(spec.get("debs", []))):
         src = unpacked(deb)
         for d in ("lib/x86_64-linux-gnu", "usr/lib/x86_64-linux-gnu"):
             if os.path.isdir(f"{src}/{d}"):
@@ -338,6 +352,8 @@ def main():
         print(f"    {name} {version}: {size // 1024} KiB download, {installed // 1024} KiB installed, {len(links)} links")
     with open(os.path.join(out, "index"), "w") as f:
         f.write("\n".join(index))
+    with open(os.path.join(out, "system-libs"), "w") as f:
+        f.write("".join(n + "\n" for n in sorted(relied_on)))
 
 
 main()

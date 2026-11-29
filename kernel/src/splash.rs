@@ -1,13 +1,14 @@
-//! The boot splash: while the system starts on its way to the desktop, a night-blue screen with
-//! Vela's glossy orb and star, the name, a progress bar, and the step the boot is on (the same
+//! The boot splash: while the system starts on its way to the desktop, deep space with a soft
+//! nebula and scattered stars, a ring of light around a bright four-pointed north star (Lumen's
+//! light, Polaris's star), the name, a slim progress bar, and the step the boot is on (the same
 //! lines as the "[  OK  ]" messages, which are still written underneath: any key shows them).
 //! console.rs decides when it's up; this draws it into a picture of the screen.
 
 use crate::console::mix;
 use crate::title_font::{SPLASH, TITLE};
 
-/// Where the parts go, for a w x h screen: the orb's center and radius, and the bar's left, top,
-/// width.
+/// Where the parts go, for a w x h screen: the emblem's center and ring radius, and the bar's
+/// left, top and width.
 struct Layout {
     cx: i32,
     cy: i32,
@@ -18,56 +19,65 @@ struct Layout {
 }
 
 fn layout(w: i32, h: i32) -> Layout {
-    let (cx, cy) = (w / 2, h / 2 - 70);
-    let bar_w = 320;
-    Layout { cx, cy, r: 46, bar_x: (w - bar_w) / 2, bar_y: cy + 46 + 92, bar_w }
+    let (cx, cy) = (w / 2, h / 2 - 80);
+    let bar_w = 280;
+    Layout { cx, cy, r: 50, bar_x: (w - bar_w) / 2, bar_y: cy + 50 + 150, bar_w }
+}
+
+/// The background at a pixel: a dark gradient with a blue-violet glow behind the emblem.
+fn sky(x: i32, y: i32, h: i32, l: &Layout) -> u32 {
+    let base = mix(0x0d1428, 0x04060c, (y * 255 / h.max(1)) as u32);
+    let (dx, dy) = ((x - l.cx) as i64, ((y - l.cy) * 3 / 2) as i64);
+    let d = isqrt((dx * dx + dy * dy) as u64) as i32;
+    let near = (420 - d).max(0) as u32;
+    let glow = mix(0x2a3f8f, 0x3a2470, ((x - l.cx + 420).clamp(0, 840) * 255 / 840) as u32);
+    mix(glow, base, near * near / (420 * 420 / 120))
+}
+
+/// Is (x, y) where the bar and the line under it are (repainted at every step)?
+fn in_progress_band(x: i32, y: i32, l: &Layout) -> bool {
+    y >= l.bar_y - 8 && y < l.bar_y + 46 && x >= l.bar_x - 220 && x < l.bar_x + l.bar_w + 220
 }
 
 /// The whole splash.
 pub fn draw(pixels: &mut [u32], w: usize, h: usize, status: &str, done: u32, total: u32) {
     let (wi, hi) = (w as i32, h as i32);
     let l = layout(wi, hi);
-    // The sky: a dark gradient with a soft blue light behind the orb.
     for y in 0..hi {
-        let base = mix(0x162544, 0x080d18, (y * 255 / hi) as u32);
         for x in 0..wi {
-            let (dx, dy) = ((x - l.cx) as i64, ((y - l.cy) * 2) as i64);
-            let d = isqrt((dx * dx + dy * dy) as u64) as i32;
-            let glow = (360 - d).max(0) as u32;
-            pixels[y as usize * w + x as usize] = mix(0x1f4b8f, base, glow * glow / (360 * 360 / 140));
+            pixels[y as usize * w + x as usize] = sky(x, y, hi, &l);
         }
     }
-    orb(pixels, w, &l);
+    stars(pixels, w, wi, hi, &l);
+    emblem(pixels, w, &l);
     let name = "KernelProject2";
     let tx = (wi - SPLASH.width(name)) / 2;
-    let ty = l.cy + l.r + 58;
-    SPLASH.draw(pixels, w, tx, ty + 2, name, 0x000000, 140);
-    SPLASH.draw(pixels, w, tx, ty, name, 0xf2f6fc, 255);
+    let ty = l.cy + l.r + 74;
+    SPLASH.draw(pixels, w, tx, ty + 2, name, 0x000000, 150);
+    SPLASH.draw(pixels, w, tx, ty, name, 0xf4f7fd, 255);
+    let sub = "Lumen";
+    TITLE.draw(pixels, w, (wi - TITLE.width(sub)) / 2, ty + 28, sub, 0x8fa3c8, 255);
     progress(pixels, w, h, status, done, total);
 }
 
 /// Just the bar and the line under it (each step of the boot).
 pub fn progress(pixels: &mut [u32], w: usize, h: usize, status: &str, done: u32, total: u32) {
-    let l = layout(w as i32, h as i32);
-    // Repaint what's behind the bar and the text (the gradient there), then draw them.
-    for y in l.bar_y - 6..l.bar_y + 44 {
-        let base = mix(0x162544, 0x080d18, (y * 255 / h as i32) as u32);
-        for x in l.bar_x - 200..l.bar_x + l.bar_w + 200 {
-            if x < 0 || x >= w as i32 || y < 0 || y >= h as i32 {
-                continue;
+    let (wi, hi) = (w as i32, h as i32);
+    let l = layout(wi, hi);
+    for y in l.bar_y - 8..l.bar_y + 46 {
+        for x in l.bar_x - 220..l.bar_x + l.bar_w + 220 {
+            if x >= 0 && x < wi && y >= 0 && y < hi {
+                pixels[y as usize * w + x as usize] = sky(x, y, hi, &l);
             }
-            let (dx, dy) = ((x - l.cx) as i64, ((y - l.cy) * 2) as i64);
-            let d = isqrt((dx * dx + dy * dy) as u64) as i32;
-            let glow = (360 - d).max(0) as u32;
-            pixels[y as usize * w + x as usize] = mix(0x1f4b8f, base, glow * glow / (360 * 360 / 140));
         }
     }
     let filled = if total == 0 { 0 } else { l.bar_w * done.min(total) as i32 / total as i32 };
-    for y in 0..8 {
+    let bh = 4;
+    for y in 0..bh {
         for x in 0..l.bar_w {
-            let d = rounded(x, y, l.bar_w, 8, 4);
+            let d = rounded(x, y, l.bar_w, bh, 2);
             let cover = (8 - d).clamp(0, 16) as u32 * 255 / 16;
-            let color = if x < filled { mix(0x8fd0ff, 0x3a8ee6, (x * 255 / l.bar_w.max(1)) as u32) } else { 0x25314a };
+            let color = if x < filled { mix(0x8b7bff, 0x5ee7ff, (x * 255 / l.bar_w.max(1)) as u32) } else { 0x1c2436 };
             let at = (l.bar_y + y) as usize * w + (l.bar_x + x) as usize;
             pixels[at] = mix(color, pixels[at], cover);
         }
@@ -76,86 +86,91 @@ pub fn progress(pixels: &mut [u32], w: usize, h: usize, status: &str, done: u32,
     if status.chars().count() > 90 {
         text.push('…');
     }
-    let tx = (w as i32 - TITLE.width(&text)) / 2;
-    TITLE.draw(pixels, w, tx, l.bar_y + 32, &text, 0xa9b6cc, 255);
+    let tx = (wi - TITLE.width(&text)) / 2;
+    TITLE.draw(pixels, w, tx, l.bar_y + 32, &text, 0x8f9bb3, 255);
 }
 
-/// Vela's orb: a glossy blue sphere with a white five-pointed star, a dark rim and a shine.
-fn orb(pixels: &mut [u32], w: usize, l: &Layout) {
+/// Scattered stars, the same every boot (a fixed sequence of pseudo-random numbers), kept clear of
+/// the emblem, the name and the bar.
+fn stars(pixels: &mut [u32], w: usize, wi: i32, hi: i32, l: &Layout) {
+    let mut seed: u32 = 0x2545_f491;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let count = (wi * hi / 4200).clamp(80, 600);
+    for _ in 0..count {
+        let x = (next() % wi as u32) as i32;
+        let y = (next() % hi as u32) as i32;
+        let bright = 60 + next() % 196;
+        let big = next() % 9 == 0;
+        let (dx, dy) = (x - l.cx, y - l.cy);
+        if dx * dx + dy * dy < (l.r + 70) * (l.r + 70) || in_progress_band(x, y, l) {
+            continue;
+        }
+        if (x - l.cx).abs() < 200 && y > l.cy + l.r + 30 && y < l.cy + l.r + 120 {
+            continue; // the name
+        }
+        let tint = if next() % 4 == 0 { 0xcfd8ff } else { 0xffffff };
+        plot(pixels, w, wi, hi, x, y, tint, bright);
+        if big {
+            for (ox, oy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                plot(pixels, w, wi, hi, x + ox, y + oy, tint, bright / 3);
+            }
+        }
+    }
+}
+
+fn plot(pixels: &mut [u32], w: usize, wi: i32, hi: i32, x: i32, y: i32, color: u32, alpha: u32) {
+    if x >= 0 && x < wi && y >= 0 && y < hi {
+        let at = y as usize * w + x as usize;
+        pixels[at] = mix(color, pixels[at], alpha.min(255));
+    }
+}
+
+/// The emblem: a glowing ring of light, cyan to violet, and a four-pointed star at its heart.
+fn emblem(pixels: &mut [u32], w: usize, l: &Layout) {
     let r = l.r;
-    for y in -r - 2..=r + 2 {
-        for x in -r - 2..=r + 2 {
+    let reach = r + 34;
+    for y in -reach..=reach {
+        for x in -reach..=reach {
             let at = (l.cy + y) as usize * w + (l.cx + x) as usize;
             let d16 = isqrt(((x * 16 + 8) * (x * 16 + 8) + (y * 16 + 8) * (y * 16 + 8)) as u64) as i32;
-            // Rim, then the body: brighter low in the middle (light collects at the bottom).
-            let rim = (8 - (d16 - (r + 1) * 16)).clamp(0, 16) as u32 * 255 / 16;
-            pixels[at] = mix(0x060c18, pixels[at], rim);
-            let body = (8 - (d16 - r * 16)).clamp(0, 16) as u32 * 255 / 16;
-            if body == 0 {
-                continue;
-            }
-            let (lx, ly) = (x, y - r * 4 / 10);
-            let dl = isqrt((lx * lx + ly * ly) as u64) as i32;
-            let t = (dl * 255 / (r * 14 / 10)).clamp(0, 255) as u32;
-            pixels[at] = mix(mix(0x0a2f78, 0x4aa3f5, t), pixels[at], body);
+            let off = (d16 - r * 16).abs(); // from the ring's middle, in 1/16 pixels
+            // The ring's color goes round it: cyan at the top left, violet at the bottom right.
+            let t = ((x - y + 2 * reach) * 255 / (4 * reach)).clamp(0, 255) as u32;
+            let color = mix(0x8b7bff, 0x5ee7ff, t);
+            // A soft halo either side of the ring, then the bright line itself.
+            let halo = (30 * 16 - off).max(0) as u32;
+            pixels[at] = mix(color, pixels[at], halo * halo / (30 * 16 * 30 * 16 / 110));
+            let line = (40 - off).clamp(0, 32) as u32 * 255 / 32;
+            pixels[at] = mix(mix(0xffffff, color, 90), pixels[at], line);
         }
     }
-    star(pixels, w, l.cx, l.cy + 1, r * 56 / 100);
-    // The shine: white fading downward inside an oval over the top half.
-    let (gx, gy, rx, ry) = (l.cx, l.cy - r * 42 / 100, r * 70 / 100, r * 44 / 100);
-    for y in -ry..=ry {
-        for x in -rx..=rx {
-            let q = (x * 1000 / rx) * (x * 1000 / rx) + (y * 1000 / ry) * (y * 1000 / ry);
-            if q >= 1_000_000 {
-                continue;
-            }
-            let fade = ((ry - y) * 255 / (2 * ry)) as u32;
-            let edge = ((1_000_000 - q) / 4000).min(255) as u32;
-            let at = (gy + y) as usize * w + (gx + x) as usize;
-            pixels[at] = mix(0xffffff, pixels[at], fade * edge / 255 * 130 / 255);
+    // The star: a bright core and four long, thin rays fading outward.
+    let core = 9;
+    for y in -core * 2..=core * 2 {
+        for x in -core * 2..=core * 2 {
+            let d = isqrt(((x * x + y * y) * 256) as u64) as i32; // 1/16 pixels
+            let a = (core * 32 - d).max(0) as u32 * 255 / (core as u32 * 32);
+            let at = (l.cy + y) as usize * w + (l.cx + x) as usize;
+            pixels[at] = mix(0xffffff, pixels[at], (a * a / 255).min(255));
         }
     }
-}
-
-/// The star's ten corners on a circle of 1000 (outer points, then inner, from the top).
-const STAR: [(i32, i32); 10] = [
-    (0, -1000), (265, -364), (951, -309), (428, 139), (588, 809),
-    (0, 450), (-588, 809), (-428, 139), (-951, -309), (-265, -364),
-];
-
-/// A white star of radius `r` at (cx, cy), its edges smoothed by sampling each pixel 4 x 4 times.
-fn star(pixels: &mut [u32], w: usize, cx: i32, cy: i32, r: i32) {
-    let pts: [(i32, i32); 10] = STAR.map(|(x, y)| (x * r * 16 / 1000, y * r * 16 / 1000));
-    for y in -r..=r {
-        for x in -r..=r {
-            let mut hits = 0;
-            for sy in 0..4 {
-                for sx in 0..4 {
-                    if inside(&pts, x * 16 + sx * 4 + 2, y * 16 + sy * 4 + 2) {
-                        hits += 1;
-                    }
-                }
-            }
-            if hits > 0 {
-                let at = (cy + y) as usize * w + (cx + x) as usize;
-                pixels[at] = mix(0xffffff, pixels[at], hits * 255 / 16);
+    let ray = r - 6;
+    for i in -ray..=ray {
+        let fade = ((ray - i.abs()) * 255 / ray) as u32;
+        let width = 1 + (ray - i.abs()) / 18;
+        for k in -width..=width {
+            let edge = if k.abs() == width { fade / 3 } else { fade };
+            for (x, y) in [(i, k), (k, i)] {
+                let at = (l.cy + y) as usize * w + (l.cx + x) as usize;
+                pixels[at] = mix(0xffffff, pixels[at], edge * edge / 255);
             }
         }
     }
-}
-
-/// Even-odd rule: a ray to the right crosses the edges an odd number of times.
-fn inside(pts: &[(i32, i32)], x: i32, y: i32) -> bool {
-    let mut odd = false;
-    let mut j = pts.len() - 1;
-    for i in 0..pts.len() {
-        let ((xi, yi), (xj, yj)) = (pts[i], pts[j]);
-        if (yi > y) != (yj > y) && (x as i64) < (xj - xi) as i64 * (y - yi) as i64 / (yj - yi) as i64 + xi as i64 {
-            odd = !odd;
-        }
-        j = i;
-    }
-    odd
 }
 
 /// Signed distance (1/16 pixels) from a pixel's center to a rounded rectangle's edge.

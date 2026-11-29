@@ -189,6 +189,7 @@ fn setStatus(comptime fmt: []const u8, args: anytype) void {
 }
 
 const env = [_:null]?[*:0]const u8{
+    rt.library_path,
     "PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/games",
     "HOME=/root",
     "USER=root",
@@ -653,7 +654,7 @@ fn key(k: gui.Key) void {
 
 
 pub fn main(_: rt.Args) u8 {
-    font = gui.Font.load(gui.theme.font_path) orelse {
+    font = gui.Font.load(gui.fontPath()) orelse {
         rt.err.write("software: no font in /usr/share/fonts\n");
         return 1;
     };

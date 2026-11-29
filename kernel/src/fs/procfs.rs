@@ -87,9 +87,13 @@ fn stat() -> String {
     let boot = crate::time::realtime().0 - crate::time::monotonic().0;
     let count = proc::all().count();
     let n = crate::arch::smp::count() as u64;
-    let mut cpus = format!("cpu  0 0 0 {} 0 0 0 0 0 0\n", ticks * n);
+    let _ = ticks;
+    use core::sync::atomic::Ordering::Relaxed;
+    let (user, system, idle) = (proc::CPU_USER.load(Relaxed), proc::CPU_SYSTEM.load(Relaxed), proc::CPU_IDLE.load(Relaxed));
+    let mut cpus = format!("cpu  {user} 0 {system} {idle} 0 0 0 0 0 0\n");
+    // Each CPU's share (counted all together).
     for i in 0..n {
-        cpus += &format!("cpu{i} 0 0 0 {ticks} 0 0 0 0 0 0\n");
+        cpus += &format!("cpu{i} {} 0 {} {} 0 0 0 0 0 0\n", user / n, system / n, idle / n);
     }
     format!("{cpus}intr 0\nctxt 0\nbtime {boot}\nprocesses {count}\nprocs_running 1\nprocs_blocked 0\n")
 }
@@ -149,13 +153,15 @@ fn thread_dir(p: &proc::Process) -> Arc<Node> {
         None => (0, -1),
     };
     let stat = format!(
-        "{} ({}) {state} {} {} {} {tty} {} 0 0 0 0 0 0 0 0 0 20 0 1 0 {} 0 0\n",
+        "{} ({}) {state} {} {} {} {tty} {} 0 0 0 0 0 {} {} 0 0 20 0 1 0 {} 0 0\n",
         p.pid,
         p.name,
         p.ppid,
         p.pgid,
         p.sid,
         tpgid,
+        p.utime,
+        p.stime,
         p.start_ticks,
     );
     let c = &p.creds;

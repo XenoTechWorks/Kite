@@ -53,6 +53,10 @@ pub enum Device {
     Clipboard,
     /// /dev/vda, /dev/vdb...: a whole disk, read and written in whole sectors (the installer).
     Disk(u32),
+    /// /dev/dsp: write samples to play them (OSS; audio.rs).
+    Dsp,
+    /// /dev/mixer: the volume (OSS).
+    Mixer,
 }
 
 pub static CLIPBOARD: Mutex<Vec<u8>> = Mutex::new(Vec::new());
@@ -728,6 +732,8 @@ pub fn init_devices() {
         ("urandom", Device::Random, 0o666),
         ("window", Device::Window, 0o666),
         ("clipboard", Device::Clipboard, 0o666),
+        ("dsp", Device::Dsp, 0o666),
+        ("mixer", Device::Mixer, 0o666),
     ] {
         install(&alloc::format!("/dev/{name}"), Node::new(Kind::Device(device), mode));
     }

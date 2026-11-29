@@ -17,6 +17,7 @@ pub const App = widgets.App;
 pub const Widget = widgets.Widget;
 pub const Callback = widgets.Callback;
 pub const theme = widgets.theme;
+pub const fontPath = widgets.fontPath;
 pub const setText = widgets.setText;
 pub const getText = widgets.getText;
 pub const setItems = widgets.setItems;

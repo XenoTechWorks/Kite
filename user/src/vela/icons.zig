@@ -7,7 +7,7 @@ const Icon = @import("apps.zig").Icon;
 const Canvas = gui.Canvas;
 
 /// Pictures that aren't apps: the star menu's own rows.
-pub const Extra = enum { wallpaper, leave };
+pub const Extra = enum { wallpaper, desktop, leave };
 
 pub const Which = union(enum) { app: Icon, extra: Extra };
 
@@ -28,6 +28,7 @@ pub fn fileName(which: Which) []const u8 {
         },
         .extra => |e| switch (e) {
             .wallpaper => "preferences-desktop-wallpaper",
+            .desktop => "preferences-desktop",
             .leave => "system-log-out",
         },
     };

@@ -1,10 +1,14 @@
 //! A graphical window: opens /dev/window, makes it a picture of the size asked for, and shows what
 //! the program draws on its canvas. Events (pointer, buttons, keys, focus) come back from next().
+//!
+//! Inside a Wayland compositor (Lumen: $WAYLAND_DISPLAY is set) the window is a Wayland window
+//! instead (wayland.zig), the same to the program; GUI_BACKEND=window keeps /dev/window.
 
 const std = @import("std");
 const sys = @import("../sys.zig");
 const Canvas = @import("canvas.zig").Canvas;
 const Rect = @import("canvas.zig").Rect;
+const wayland = @import("wayland.zig");
 
 // The kernel's window ioctls (kernel/src/sys/fs.rs).
 const WINDOW_PIXELS = 0x5701;
@@ -96,8 +100,26 @@ pub const Window = struct {
     queue: [32]Raw = undefined,
     queued: usize = 0,
     taken: usize = 0,
+    /// Set when it's a Wayland window.
+    wl: ?*wayland.Wl = null,
 
     pub fn open(title: [:0]const u8, w: u32, h: u32) ?Window {
+        if (wayland.wanted()) {
+            if (wayland.Wl.open(title, w, h)) |wl| {
+                const size = wl.size(w, h);
+                const canvas = Canvas.init(size[0], size[1]) orelse {
+                    wl.close();
+                    return null;
+                };
+                return .{ .fd = wl.conn.fd, .canvas = canvas, .wl = wl };
+            }
+            // No compositor after all: fall back to the kernel's windows.
+        }
+        return openKernel(title, w, h);
+    }
+
+    /// A window on /dev/window even inside a compositor (for the compositor itself).
+    pub fn openKernel(title: [:0]const u8, w: u32, h: u32) ?Window {
         const fd: i32 = switch (sys.open("/dev/window", sys.O_RDWR | sys.O_CLOEXEC, 0)) {
             .ok => |fd| @intCast(fd),
             .err => return null,
@@ -114,6 +136,7 @@ pub const Window = struct {
     }
 
     pub fn setTitle(self: *Window, title: [:0]const u8) void {
+        if (self.wl) |wl| return wl.setTitle(title);
         _ = ioctl(self.fd, WINDOW_TITLE, @intFromPtr(title.ptr));
     }
 
@@ -126,6 +149,7 @@ pub const Window = struct {
     pub fn presentRect(self: *Window, r: Rect) void {
         const a = r.intersect(self.canvas.bounds());
         if (a.w <= 0 or a.h <= 0) return;
+        if (self.wl) |wl| return wl.present(&self.canvas, a);
         const start = @as(usize, @intCast(a.y)) * self.canvas.w + @as(usize, @intCast(a.x));
         var b = Blit{ .x = @intCast(a.x), .y = @intCast(a.y), .w = @intCast(a.w), .h = @intCast(a.h), .stride = self.canvas.w, .pixels = @intFromPtr(&self.canvas.pixels[start]) };
         _ = ioctl(self.fd, WINDOW_BLIT, @intFromPtr(&b));
@@ -134,6 +158,7 @@ pub const Window = struct {
     /// Where the pointer is, in the window's pixels (outside it the numbers go negative or past
     /// its size). For following the pointer wherever it goes.
     pub fn pointer(self: *Window) struct { x: i32, y: i32 } {
+        if (self.wl) |wl| return .{ .x = wl.px, .y = wl.py };
         var at = [2]i32{ 0, 0 };
         _ = ioctl(self.fd, WINDOW_POINTER, @intFromPtr(&at));
         return .{ .x = at[0], .y = at[1] };
@@ -141,6 +166,11 @@ pub const Window = struct {
 
     /// Events waiting to be read right now (to skip redrawing for each of many pointer moves).
     pub fn pending(self: *Window) bool {
+        if (self.wl) |wl| {
+            if (wl.count > 0 or wl.closed) return true;
+            if (!wl.pump(0)) wl.closed = true;
+            return wl.count > 0 or wl.closed;
+        }
         if (self.taken < self.queued) return true;
         var pfd = extern struct { fd: i32, events: i16, revents: i16 }{ .fd = self.fd, .events = 1, .revents = 0 };
         return switch (sys.check(sys.syscall3(7, @intFromPtr(&pfd), 1, 0))) {
@@ -150,12 +180,14 @@ pub const Window = struct {
     }
 
     pub fn close(self: *Window) void {
+        if (self.wl) |wl| return wl.close();
         sys.close(self.fd);
     }
 
     /// Gives the window a role, puts it at (x, y) and makes it w x h (a desktop fills the screen),
     /// with its corners rounded by `radius`. The canvas gets the new size.
     pub fn setRole(self: *Window, role: Role, x: i32, y: i32, w: u32, h: u32, radius: u32) bool {
+        if (self.wl != null) return false; // desktops' parts aren't Wayland windows
         var arg = extern struct { role: u32, x: i32, y: i32, w: u32, h: u32, radius: u32 }{ .role = @intFromEnum(role), .x = x, .y = y, .w = w, .h = h, .radius = radius };
         if (ioctl(self.fd, WINDOW_ROLE, @intFromPtr(&arg)) != .ok) return false;
         const screen = self.screenSize();
@@ -171,6 +203,7 @@ pub const Window = struct {
 
     /// The whole screen's size in pixels.
     pub fn screenSize(self: *Window) struct { w: u32, h: u32 } {
+        if (self.wl) |wl| return .{ .w = wl.screen_w, .h = wl.screen_h };
         var size = [2]u32{ 0, 0 };
         _ = ioctl(self.fd, WINDOW_SCREEN, @intFromPtr(&size));
         return .{ .w = size[0], .h = size[1] };
@@ -178,6 +211,7 @@ pub const Window = struct {
 
     /// The normal windows, bottom to top, into `out`. Returns how many it filled in.
     pub fn list(self: *Window, out: []Listed) usize {
+        if (self.wl != null) return 0;
         var arg = extern struct { entries: u64, capacity: u32, pad: u32 = 0 }{ .entries = @intFromPtr(out.ptr), .capacity = @intCast(out.len) };
         return switch (ioctl(self.fd, WINDOW_LIST, @intFromPtr(&arg))) {
             .ok => |n| @min(n, out.len),
@@ -187,22 +221,30 @@ pub const Window = struct {
 
     /// Brings a window (by id, from list) forward with the keyboard, back from minimized.
     pub fn activate(self: *Window, id: u32) void {
+        if (self.wl != null) return;
         _ = ioctl(self.fd, WINDOW_ACTIVATE, id);
     }
 
     pub fn minimize(self: *Window, id: u32) void {
+        if (self.wl != null) return;
         _ = ioctl(self.fd, WINDOW_MINIMIZE, id);
     }
 
     /// The window color: frames of the window in front go from `top` to `bottom` (0xRRGGBB),
     /// with a `rim` of light inside their edge.
     pub fn setTheme(self: *Window, top: u32, bottom: u32, rim: u32) void {
+        if (self.wl != null) return;
         var colors = [3]u32{ top, bottom, rim };
         _ = ioctl(self.fd, WINDOW_THEME, @intFromPtr(&colors));
     }
 
     /// Waits up to `timeout_ms` (null: forever) for the next event. Null once the window is closed.
+    fn nextWayland(self: *Window, wl: *wayland.Wl, timeout_ms: ?u32) ?Event {
+        return nextWaylandImpl(self, wl, timeout_ms);
+    }
+
     pub fn next(self: *Window, timeout_ms: ?u32) ?Event {
+        if (self.wl) |wl| return self.nextWayland(wl, timeout_ms);
         if (self.taken == self.queued) {
             var pfd = extern struct { fd: i32, events: i16, revents: i16 }{ .fd = self.fd, .events = 1, .revents = 0 };
             const timeout: isize = if (timeout_ms) |t| t else -1;
@@ -245,6 +287,28 @@ pub const Window = struct {
         };
     }
 };
+
+fn nextWaylandImpl(self: *Window, wl: *wayland.Wl, timeout_ms: ?u32) ?Event {
+    while (true) {
+        if (wl.take()) |e| {
+            if (e == .resize) {
+                if (e.resize.w != self.canvas.w or e.resize.h != self.canvas.h) {
+                    const c = Canvas.init(e.resize.w, e.resize.h) orelse continue;
+                    self.canvas.deinit();
+                    self.canvas = c;
+                    return .{ .resize = .{ .w = self.canvas.w, .h = self.canvas.h } };
+                }
+                continue; // the size it already has
+            }
+            return e;
+        }
+        if (wl.closed) return null;
+        const t: i32 = if (timeout_ms) |ms| @intCast(ms) else -1;
+        const before = wl.count;
+        if (!wl.pump(t)) return null;
+        if (wl.count == before and !wl.closed) return .tick;
+    }
+}
 
 fn ioctl(fd: i32, request: usize, arg: usize) sys.Result {
     return sys.check(sys.syscall3(16, @bitCast(@as(isize, fd)), request, arg));

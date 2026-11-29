@@ -1,6 +1,7 @@
 //! vela: the desktop. A night-sky wallpaper with app icons on it, a bar along the top (the star
 //! menu, a button for each open window, the clock) and a dock of favorite apps at the bottom.
-//! Run it from the shell as `vela`; "Leave Vela" in the star menu goes back to the command line.
+//! Run it from the shell as `vela`; "Leave Vela" in the star menu goes back to the command line,
+//! and "Switch to Lumen" changes to the Wayland desktop (and makes it the one that starts at boot).
 //!
 //! Its parts are windows with roles (kernel/src/console.rs): the wallpaper is a desktop window
 //! under all others, the bar and the dock are panels, the star menu is a popup. One loop serves
@@ -19,6 +20,7 @@ const welcome = @import("vela/welcome.zig");
 const installed = @import("vela/installed.zig");
 const icon = @import("lib/gui/icon.zig");
 const jpeg = @import("lib/jpeg.zig");
+const desktop_choice = @import("lib/desktop.zig");
 const sys = rt.sys;
 pub const _start = rt._start;
 comptime {
@@ -357,9 +359,9 @@ var menu_hover: ?usize = null;
 const menu_x = 6;
 const menu_y = bar_h + 6;
 
-/// Rows in the first column: each app, then "Personalize…" and "Leave Vela".
+/// Rows in the first column: each app, then "Personalize…", "Switch to Lumen" and "Leave Vela".
 fn menuRows() usize {
-    return apps.count + 2;
+    return apps.count + 3;
 }
 
 /// Rows in the second column: what Software installed, as many as fit above the last row, which
@@ -460,8 +462,14 @@ fn drawMenu() void {
             shadowText(c, 14, @floatFromInt(r.x + 48), r.y + 24, app.name, text);
         } else {
             if (i == apps.count) glass.tint(c, .{ .x = 16, .y = r.y - 8, .w = menu_w - 32, .h = 1 }, 0, 0xffffff, 40);
-            icons.drawExtra(c, if (i == apps.count) .wallpaper else .leave, r.x + 6, r.y + 3, 32);
-            shadowText(c, 14, @floatFromInt(r.x + 48), r.y + 24, if (i == apps.count) "Personalize…" else "Leave Vela", text);
+            const extra: icons.Extra = if (i == apps.count) .wallpaper else if (i == apps.count + 1) .desktop else .leave;
+            icons.drawExtra(c, extra, r.x + 6, r.y + 3, 32);
+            const label = switch (extra) {
+                .wallpaper => "Personalize…",
+                .desktop => "Switch to Lumen",
+                .leave => "Leave Vela",
+            };
+            shadowText(c, 14, @floatFromInt(r.x + 48), r.y + 24, label, text);
         }
     }
     m.present();
@@ -502,6 +510,7 @@ fn setMenuHover(h: ?usize) void {
 }
 
 var leaving = false;
+var switch_to_lumen = false;
 
 fn choose(i: usize) void {
     closeMenu();
@@ -514,6 +523,9 @@ fn choose(i: usize) void {
         shell.launch(apps.list()[i].path);
     } else if (i == apps.count) {
         openPersonalize();
+    } else if (i == apps.count + 1) {
+        switch_to_lumen = true;
+        leaving = true;
     } else {
         leaving = true;
     }
@@ -853,7 +865,7 @@ fn windowsChanged() void {
 }
 
 pub fn main(_: rt.Args) u8 {
-    shell.font = gui.Font.load(gui.theme.font_path) orelse {
+    shell.font = gui.Font.load(gui.fontPath()) orelse {
         rt.err.write("vela: no font in /usr/share/fonts\n");
         return 1;
     };
@@ -947,5 +959,6 @@ pub fn main(_: rt.Args) u8 {
     dock.close();
     bar.close();
     desktop.close();
+    if (switch_to_lumen) desktop_choice.become(.lumen, rt.environ);
     return 0;
 }

@@ -49,6 +49,76 @@ fn waitReadable(fd: i32) bool {
     }
 }
 
+/// Reads a response's head: an error for anything but 200, else the length it says (if it does).
+fn parseHead(head: []const u8) Error!?usize {
+    var words = std.mem.tokenizeScalar(u8, std.mem.sliceTo(head, '\r'), ' ');
+    _ = words.next();
+    const status = std.fmt.parseInt(u16, words.next() orelse "", 10) catch return error.BadResponse;
+    if (status == 404) return error.NotFound;
+    if (status != 200) return error.BadResponse;
+    var lines = std.mem.splitSequence(u8, head, "\r\n");
+    while (lines.next()) |line| {
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+        if (std.ascii.eqlIgnoreCase(line[0..colon], "content-length"))
+            return std.fmt.parseInt(usize, std.mem.trim(u8, line[colon + 1 ..], " "), 10) catch null;
+    }
+    return null;
+}
+
+/// Like get, but the body goes into the file at `path` (made, or emptied) as it comes rather
+/// than into memory: for downloads bigger than the memory there is. Returns its size.
+pub fn getToFile(url: []const u8, path: [*:0]const u8, progress: ?Progress) Error!usize {
+    const u = parseUrl(url) orelse return error.BadUrl;
+    const ip = net.lookup(u.host) orelse return error.NoSuchHost;
+    const fd = net.tcpConnect(ip, u.port) catch |e| return switch (e) {
+        error.NoNetwork => error.NoNetwork,
+        error.Refused => error.Refused,
+        error.TimedOut => error.TimedOut,
+        error.Failed => error.Failed,
+    };
+    defer sys.close(fd);
+    var req: [1200]u8 = undefined;
+    const request = std.fmt.bufPrint(&req, "GET {s} HTTP/1.0\r\nHost: {s}\r\nUser-Agent: KernelProject2\r\nConnection: close\r\n\r\n", .{ u.path, u.host }) catch return error.BadUrl;
+    rt.writeAll(fd, request);
+
+    const out: i32 = switch (sys.open(path, sys.O_WRONLY | sys.O_CREAT | sys.O_TRUNC, 0o644)) {
+        .ok => |o| @intCast(o),
+        .err => return error.Failed,
+    };
+    defer sys.close(out);
+    var head = std.ArrayList(u8).empty;
+    defer head.deinit(gpa);
+    var in_body = false;
+    var total: ?usize = null;
+    var got: usize = 0;
+    var chunk: [64 * 1024]u8 = undefined;
+    while (true) {
+        if (!waitReadable(fd)) return error.TimedOut;
+        const n = switch (sys.read(fd, &chunk)) {
+            .ok => |n| n,
+            .err => |e| if (e == sys.EINTR) continue else return error.Failed,
+        };
+        if (n == 0) break;
+        var body: []const u8 = chunk[0..n];
+        if (!in_body) {
+            try head.appendSlice(gpa, body);
+            const end = std.mem.indexOf(u8, head.items, "\r\n\r\n") orelse continue;
+            total = try parseHead(head.items[0..end]);
+            in_body = true;
+            body = head.items[end + 4 ..];
+        }
+        if (body.len > 0) {
+            if (!writeFull(out, body)) return error.Failed; // the disk is full
+            got += body.len;
+        }
+        if (progress) |p| p.report(p.context, got, total);
+        if (total) |t| if (got >= t) break;
+    }
+    if (!in_body) return error.BadResponse;
+    if (total) |t| if (got < t) return error.Failed; // cut off
+    return got;
+}
+
 /// The body of `url`, which the caller frees.
 pub fn get(url: []const u8, progress: ?Progress) Error![]u8 {
     const u = parseUrl(url) orelse return error.BadUrl;
@@ -118,4 +188,19 @@ pub fn errorText(e: Error) []const u8 {
         error.NotFound => "the server doesn't have it",
         error.OutOfMemory => "out of memory",
     };
+}
+
+/// Writes all of bytes; false if it can't (the disk is full).
+fn writeFull(fd: i32, bytes: []const u8) bool {
+    var at: usize = 0;
+    while (at < bytes.len) {
+        switch (sys.write(fd, bytes[at..])) {
+            .ok => |n| {
+                if (n == 0) return false;
+                at += n;
+            },
+            .err => |e| if (e != sys.EINTR) return false,
+        }
+    }
+    return true;
 }

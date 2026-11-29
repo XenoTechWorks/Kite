@@ -7,26 +7,48 @@
 extern crate alloc;
 
 mod arch;
-mod boot;
-mod console;
-mod drivers;
-mod font;
-mod fs;
-mod keyboard;
 mod mm;
+
+#[cfg(target_arch = "x86_64")]
+mod boot;
+#[cfg(target_arch = "x86_64")]
+mod audio;
+#[cfg(target_arch = "x86_64")]
+mod console;
+#[cfg(target_arch = "x86_64")]
+mod drivers;
+#[cfg(target_arch = "x86_64")]
+mod font;
+#[cfg(target_arch = "x86_64")]
+mod fs;
+#[cfg(target_arch = "x86_64")]
+mod keyboard;
+#[cfg(target_arch = "x86_64")]
 mod mouse;
+#[cfg(target_arch = "x86_64")]
 mod net;
+#[cfg(target_arch = "x86_64")]
 mod proc;
+#[cfg(target_arch = "x86_64")]
 mod pty;
+#[cfg(target_arch = "x86_64")]
 mod smbios;
+#[cfg(target_arch = "x86_64")]
 mod splash;
+#[cfg(target_arch = "x86_64")]
 mod sys;
+#[cfg(target_arch = "x86_64")]
 mod term;
+#[cfg(target_arch = "x86_64")]
 mod time;
+#[cfg(target_arch = "x86_64")]
 mod title_font;
+#[cfg(target_arch = "x86_64")]
 mod tty;
 
-use arch::{gdt, idt, irq, serial};
+#[cfg(target_arch = "x86_64")]
+use arch::{gdt, idt, irq};
+use arch::serial;
 use core::fmt::Write;
 use limine::{BaseRevision, RequestsEndMarker, RequestsStartMarker};
 use limine::request::{ExecutableCmdlineRequest, ExecutableFileRequest, FramebufferRequest, HhdmRequest, MemmapRequest, ModulesRequest, MpRequest, SmbiosRequest};
@@ -62,6 +84,12 @@ static KERNEL_FILE: ExecutableFileRequest = ExecutableFileRequest::new();
 #[used]
 #[unsafe(link_section = ".limine_requests")]
 static MP: MpRequest = MpRequest::new(0);
+// On aarch64 the kernel maps device MMIO itself, and 4-level paging means a 4 KiB granule.
+#[cfg(target_arch = "aarch64")]
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+static PAGING_MODE: limine::request::PagingModeRequest =
+    limine::request::PagingModeRequest::new_exact(limine::paging::PagingMode::AARCH64_4LVL);
 #[used]
 #[unsafe(link_section = ".limine_requests_end")]
 static REQUESTS_END: RequestsEndMarker = RequestsEndMarker::new();
@@ -96,11 +124,13 @@ impl Write for LogWriter {
 }
 
 /// Message for both the serial port and the screen.
+#[cfg(target_arch = "x86_64")]
 fn announce(text: &str) {
     serial::write_str(text);
     console::write(text.as_bytes());
 }
 
+#[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
     serial::init();
@@ -190,6 +220,10 @@ extern "C" fn kmain() -> ! {
         }
         None => boot::warn("No network card: networking is off"),
     }
+    match drivers::virtio_snd::init() {
+        Some((rate, channels)) => boot::ok(&alloc::format!("Sound: virtio-snd, {rate} Hz, {channels} channel{} (/dev/dsp)", if channels == 1 { "" } else { "s" })),
+        None => boot::warn("No sound card: no sound"),
+    }
     match fs::mount_disk("/root") {
         Some(Ok(device)) => boot::ok(&alloc::format!("Mounted /root (ext2 on /dev/{device})")),
         Some(Err(why)) => boot::warn(&alloc::format!("Couldn't mount the disk at /root: {why}")),
@@ -231,11 +265,64 @@ extern "C" fn kmain() -> ! {
     proc::run();
 }
 
+/// ARM's first steps: no GDT/IDT and no userspace yet, so this brings up the heap and the page
+/// table for the serial port, says what the bootloader gave us, and stops. It is the beachhead the
+/// rest of the port grows from.
+#[cfg(target_arch = "aarch64")]
+#[unsafe(no_mangle)]
+extern "C" fn kmain() -> ! {
+    arch::cpu::init();
+    if !BASE_REVISION.is_supported() {
+        arch::cpu::halt_forever();
+    }
+
+    let hhdm = HHDM.response().expect("no HHDM response").offset;
+    let memmap = MEMMAP.response().expect("no memory map").entries();
+    mm::init(hhdm, memmap);
+    // Limine leaves device memory unmapped (base revision 6), so map the low 1 GiB identity as
+    // Device memory before touching the UART.
+    arch::mmu::init_early();
+    serial::init();
+
+    log!("KernelProject2 {VERSION} starting on aarch64 at EL{}", arch::cpu::current_el());
+    let (free, total) = mm::frame::stats();
+    ok(&alloc::format!("Memory: {} MiB free of {} MiB", free * 4 / 1024, total * 4 / 1024));
+    ok(&alloc::format!("HHDM: physical memory at {:#x}", hhdm));
+    match FRAMEBUFFER.response().and_then(|r| r.framebuffers().first().copied()) {
+        Some(fb) => ok(&alloc::format!("Screen: {}x{}, {}-bit framebuffer", fb.width, fb.height, fb.bpp)),
+        None => warn("No screen"),
+    }
+    match CMDLINE.response() {
+        Some(r) if !r.cmdline().is_empty() => ok(&alloc::format!("Kernel command line: {}", r.cmdline())),
+        _ => {}
+    }
+    log!("aarch64 bring-up complete; halting");
+    arch::cpu::halt_forever();
+}
+
+#[cfg(target_arch = "aarch64")]
+fn report(tag: &str, text: &str) {
+    serial::write_str(&alloc::format!("[{tag}] {text}\n"));
+}
+
+#[cfg(target_arch = "aarch64")]
+fn ok(text: &str) {
+    report("\x1b[1;32m  OK  \x1b[0m", text);
+}
+
+#[cfg(target_arch = "aarch64")]
+fn warn(text: &str) {
+    report("\x1b[1;33m WARN \x1b[0m", text);
+}
+
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     let message = alloc::format!("\n\x1b[1;31mkernel panic:\x1b[0m {info}\n");
     serial::write_str(&message);
-    // The console lock might be held by the code that panicked; don't wait for it.
-    console::try_write(message.as_bytes());
+    #[cfg(target_arch = "x86_64")]
+    {
+        // The console lock might be held by the code that panicked; don't wait for it.
+        console::try_write(message.as_bytes());
+    }
     arch::cpu::halt_forever();
 }

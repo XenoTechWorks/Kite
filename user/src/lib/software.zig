@@ -200,7 +200,7 @@ pub fn installedNames(buf: []u8, names: [][]const u8) usize {
     return count;
 }
 
-pub const Linked = struct { linked: usize = 0, taken: usize = 0 };
+pub const Linked = struct { linked: usize = 0, taken: usize = 0, missing: usize = 0 };
 
 /// Puts an installed package's links in place: each path it names becomes a symlink into its
 /// folder, unless something is there already. That's fine when it's another package's copy of
@@ -218,15 +218,29 @@ pub fn activate(name: []const u8) Linked {
         const dest = std.fmt.bufPrintSentinel(&dbuf, "/{s}", .{rel}, 0) catch continue;
         const target = std.fmt.bufPrintSentinel(&tbuf, "{s}/{s}/{s}", .{ store, name, rel }, 0) catch continue;
         var st: sys.Stat = undefined;
+        // A file it says it has but hasn't (an install that was cut off): no link to nothing.
+        if (sys.lstat(target, &st) != .ok) {
+            result.missing += 1;
+            continue;
+        }
         if (sys.lstat(dest, &st) == .ok) {
             var lbuf: [1300]u8 = undefined;
             const there = readLink(dest, &lbuf) orelse "";
-            if (std.mem.eql(u8, there, target) or std.mem.startsWith(u8, there, store ++ "/")) {
+            if (std.mem.eql(u8, there, target)) {
                 result.linked += 1;
+                continue;
+            }
+            if (std.mem.startsWith(u8, there, store ++ "/")) {
+                // Another package's copy: fine, unless that one's file isn't there. Then it's ours.
+                if (sys.stat(dest, &st) == .ok) {
+                    result.linked += 1;
+                    continue;
+                }
+                file.remove(dest);
             } else {
                 result.taken += 1;
+                continue;
             }
-            continue;
         }
         file.makeParents(dest);
         if (sys.check(sys.syscall3(266, @intFromPtr(target.ptr), @bitCast(@as(isize, -100)), @intFromPtr(dest.ptr))) == .ok) // symlinkat
@@ -244,45 +258,115 @@ fn readLink(path: [*:0]const u8, buf: []u8) ?[]const u8 {
     };
 }
 
-/// Links every installed package; returns how many there are.
+/// Links every installed package; returns how many there are. Ones with files missing (cut off
+/// while being installed) are named in `damaged` (comma-separated), to be installed again.
 pub fn activateAll() usize {
+    var d: [512]u8 = undefined;
+    return activateAllNoting(&d).count;
+}
+
+pub const Activated = struct { count: usize, damaged: []const u8 };
+
+pub fn activateAllNoting(damaged: []u8) Activated {
     var buf: [8192]u8 = undefined;
     var names: [256][]const u8 = undefined;
     const n = installedNames(&buf, &names);
-    for (names[0..n]) |name| _ = activate(name);
-    return n;
+    var used: usize = 0;
+    for (names[0..n]) |name| {
+        if (activate(name).missing > 0 and used + name.len + 2 <= damaged.len) {
+            if (used > 0) {
+                @memcpy(damaged[used..][0..2], ", ");
+                used += 2;
+            }
+            @memcpy(damaged[used..][0..name.len], name);
+            used += name.len;
+        }
+    }
+    return .{ .count = n, .damaged = damaged[0..used] };
 }
 
 pub const InstallError = error{ NotAPackage, CantWrite, OutOfMemory };
 
-/// Unpacks a downloaded NAME.tar.gz into the store and links it in. One already installed under
-/// that name is replaced.
+/// Downloads a package to the disk, beside the store (big ones needn't fit in memory). Returns
+/// where it is; the caller removes it once it's installed.
+pub fn download(name: []const u8, buf: []u8, progress: ?http.Progress) http.Error![:0]const u8 {
+    file.makePath(store);
+    const path = std.fmt.bufPrintSentinel(buf, "{s}/.download-{s}.tar.gz", .{ store, name }, 0) catch return error.BadUrl;
+    var sbuf: [512]u8 = undefined;
+    var ubuf: [700]u8 = undefined;
+    const url = std.fmt.bufPrint(&ubuf, "{s}{s}.tar.gz", .{ server(&sbuf), name }) catch return error.BadUrl;
+    _ = http.getToFile(url, path.ptr, progress) catch |e| {
+        file.remove(path.ptr);
+        return e;
+    };
+    return path;
+}
+
+/// Installs a downloaded NAME.tar.gz from the disk, unpacking it as it's read.
+pub fn installFile(name: []const u8, path: [*:0]const u8) InstallError!Linked {
+    if (!validName(name)) return error.NotAPackage;
+    const fd: i32 = switch (sys.open(path, sys.O_RDONLY, 0)) {
+        .ok => |fd| @intCast(fd),
+        .err => return error.NotAPackage,
+    };
+    defer sys.close(fd);
+    const inbuf = gpa.alloc(u8, 64 * 1024) catch return error.OutOfMemory;
+    defer gpa.free(inbuf);
+    var fr = tar.FdReader.init(fd, inbuf);
+    const window = gpa.alloc(u8, std.compress.flate.max_window_len) catch return error.OutOfMemory;
+    defer gpa.free(window);
+    var d = std.compress.flate.Decompress.init(&fr.interface, .gzip, window);
+    return installFrom(name, &d.reader);
+}
+
+/// Unpacks a downloaded NAME.tar.gz (in memory) into the store and links it in.
 pub fn install(name: []const u8, gz: []const u8) InstallError!Linked {
     if (!validName(name)) return error.NotAPackage;
-    const data = gzip.decompress(gz) catch return error.NotAPackage;
-    defer gpa.free(data);
-    // It must be one of ours: the first entry is .package/info.
-    var r = tar.Reader{ .data = data };
-    const first = r.next();
-    r.deinit();
-    if (first == null or !std.mem.eql(u8, first.?.name, ".package/info")) return error.NotAPackage;
+    var in: std.Io.Reader = .fixed(gz);
+    const window = gpa.alloc(u8, std.compress.flate.max_window_len) catch return error.OutOfMemory;
+    defer gpa.free(window);
+    var d = std.compress.flate.Decompress.init(&in, .gzip, window);
+    return installFrom(name, &d.reader);
+}
 
-    if (isInstalled(name)) _ = remove(name);
-    var buf: [600]u8 = undefined;
-    const dir = storePath(&buf, name, "") orelse return error.CantWrite;
-    file.makePath(std.mem.span(dir));
+/// Unpacks a package's tar into the store and links it in. One already installed under that
+/// name is replaced.
+fn installFrom(name: []const u8, data: *std.Io.Reader) InstallError!Linked {
+
+    // Unpacked beside the store's packages under a name that isn't one (it starts with a dot),
+    // and renamed into place only once every file is written: if it's cut off (a full disk, the
+    // machine switched off), nothing is left that looks installed.
+    var tbuf: [600]u8 = undefined;
+    const tmp = (std.fmt.bufPrintSentinel(&tbuf, "{s}/.partial-{s}", .{ store, name }, 0) catch return error.CantWrite).ptr;
+    _ = file.removeTree(tmp);
+    file.makePath(std.mem.span(tmp));
     var here: [1024]u8 = undefined;
     const cwd = switch (sys.check(sys.syscall2(sys.nr.getcwd, @intFromPtr(&here), here.len))) {
         .ok => std.mem.sliceTo(&here, 0),
         .err => "/",
     };
-    if (sys.check(sys.syscall1(sys.nr.chdir, @intFromPtr(dir))) != .ok) return error.CantWrite;
-    // Whatever couldn't be written (a full disk), nothing stays half installed.
-    const failed = tar.extract(data, null, false);
+    if (sys.check(sys.syscall1(sys.nr.chdir, @intFromPtr(tmp))) != .ok) return error.CantWrite;
+    const failed = tar.extractFrom(data, null, false);
     var back: [1025]u8 = undefined;
     if (rt.cstr(&back, cwd)) |c| _ = sys.syscall1(sys.nr.chdir, @intFromPtr(c));
+    // It must be one of ours (it has .package/info), and all there.
+    var ibuf: [700]u8 = undefined;
+    var st: sys.Stat = undefined;
+    const info = (std.fmt.bufPrintSentinel(&ibuf, "{s}/.package/info", .{std.mem.span(tmp)}, 0) catch return error.CantWrite).ptr;
+    if (sys.stat(info, &st) != .ok) {
+        _ = file.removeTree(tmp);
+        return error.NotAPackage;
+    }
     if (failed > 0) {
-        _ = file.removeTree(dir);
+        _ = file.removeTree(tmp);
+        return error.CantWrite;
+    }
+    if (isInstalled(name)) _ = remove(name);
+    var buf: [600]u8 = undefined;
+    const dir = storePath(&buf, name, "") orelse return error.CantWrite;
+    _ = file.removeTree(dir); // anything left there that wasn't a whole package
+    if (sys.check(sys.syscall2(sys.nr.rename, @intFromPtr(tmp), @intFromPtr(dir))) != .ok) {
+        _ = file.removeTree(tmp);
         return error.CantWrite;
     }
     return activate(name);

@@ -1,6 +1,7 @@
 //! init: the first program the kernel starts (pid 1). Like Linux's init + getty, it shows the welcome
 //! text, starts a shell on the terminal, starts a new one when it exits, and collects orphaned
-//! processes so they don't linger as zombies. It also starts Vela, the desktop, unless the kernel
+//! processes so they don't linger as zombies. It also starts the desktop (Vela, or Lumen when
+//! /root/.config/desktop says so; see lib/desktop.zig), unless the kernel
 //! command line says `text` or Vela's settings say not to (`autostart=no` in
 //! /root/.config/vela.conf). Each step it reports like the kernel does: "[  OK  ] Started ...".
 //! Before all that, it links in what Software installed (lib/software.zig).
@@ -16,9 +17,10 @@ comptime {
 pub const panic = std.debug.FullPanic(rt.panicHandler);
 
 const shell = "/bin/kpsh";
-const desktop = "/bin/vela";
+const desktops = @import("lib/desktop.zig");
 
 const env = [_:null]?[*:0]const u8{
+    rt.library_path,
     "PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/games",
     "HOME=/root",
     "USER=root",
@@ -65,24 +67,28 @@ fn wantDesktop() ?[]const u8 {
 
 /// Starts Vela on its own (it doesn't take the terminal; the shell keeps it underneath).
 fn startDesktop() void {
+    var which = desktops.chosen();
+    var st0: sys.Stat = undefined;
+    // Vela is the backup: it starts when Lumen isn't there.
+    if (which == .lumen and sys.stat(which.program(), &st0) != .ok) which = .vela;
+    const desktop = which.program();
     if (wantDesktop()) |why| {
-        report(true, "Not starting Vela, the desktop: {s}", .{why});
+        report(true, "Not starting {s}, the desktop: {s}", .{ which.name(), why });
         return;
     }
     var st: sys.Stat = undefined;
     if (sys.stat(desktop, &st) != .ok) {
-        report(false, "Vela, the desktop, isn't installed", .{});
+        report(false, "{s}, the desktop, isn't installed", .{which.name()});
         return;
     }
     const pid = sys.syscall0(sys.nr.fork);
     if (pid == 0) {
         _ = sys.syscall0(112); // setsid
         _ = sys.syscall3(sys.nr.chdir, @intFromPtr("/root"), 0, 0);
-        const argv = [_:null]?[*:0]const u8{ desktop, null };
-        _ = sys.syscall3(sys.nr.execve, @intFromPtr(desktop), @intFromPtr(&argv), @intFromPtr(&env));
+        _ = sys.syscall3(sys.nr.execve, @intFromPtr(desktop), @intFromPtr(which.argv()), @intFromPtr(&env));
         sys.exit(127);
     }
-    report(true, "Started Vela, the desktop (pid {d})", .{pid});
+    report(true, "Started {s}, the desktop (pid {d})", .{ which.name(), pid });
 }
 
 fn showFile(path: [*:0]const u8) void {
@@ -117,8 +123,11 @@ fn startShell() usize {
 /// What Software installed is kept on the disk, but the links that put it in place are on the
 /// root filesystem, which starts afresh every boot.
 fn linkSoftware() void {
-    const n = software.activateAll();
+    var dbuf: [512]u8 = undefined;
+    const a = software.activateAllNoting(&dbuf);
+    const n = a.count;
     if (n > 0) report(true, "Linked {d} app{s} installed with Software", .{ n, if (n == 1) "" else "s" });
+    if (a.damaged.len > 0) report(false, "Some installed apps are missing files (install them again): {s}", .{a.damaged});
 }
 
 pub fn main(_: rt.Args) u8 {

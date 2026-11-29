@@ -1,8 +1,11 @@
 //! Memory: physical pages, page tables, the kernel heap and access to user memory.
 
 pub mod frame;
+#[cfg(target_arch = "x86_64")]
 pub mod paging;
+#[cfg(target_arch = "x86_64")]
 pub mod shared;
+#[cfg(target_arch = "x86_64")]
 pub mod user;
 
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -37,5 +40,6 @@ pub fn init(hhdm: u64, memmap: &[&limine::memmap::Entry]) {
     let heap_base = largest.base;
     unsafe { HEAP.lock().init(phys_to_virt(heap_base), HEAP_SIZE as usize) };
     frame::init(memmap, heap_base..heap_base + HEAP_SIZE);
+    #[cfg(target_arch = "x86_64")]
     paging::init();
 }

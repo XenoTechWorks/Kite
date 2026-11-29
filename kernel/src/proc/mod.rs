@@ -211,6 +211,12 @@ pub struct Process {
     /// The futex this task waits on, if any.
     pub futex: Option<futex::Key>,
     pub start_ticks: u64,
+    /// Timer ticks it has spent running its own code and in the kernel for it (/proc/<pid>/stat).
+    pub utime: u64,
+    pub stime: u64,
+    /// The thread's alternate signal stack (sigaltstack): where handlers with SA_ONSTACK run.
+    /// Base and size, when set. Go gives each thread one.
+    pub altstack: Option<(u64, u64)>,
     fpu: Box<FpuState>,
     kstack: Box<[u8]>,
     ctx_rsp: u64,
@@ -395,6 +401,9 @@ fn new_task(pid: u32, mem: Arc<Shared<Memory>>, files: Arc<Shared<Files>>, handl
         ctty: None,
         futex: None,
         start_ticks: crate::arch::irq::ticks(),
+        utime: 0,
+        stime: 0,
+        altstack: None,
         fpu: Box::new(unsafe { (*(&raw const INITIAL_FPU)).clone() }),
         kstack: new_kernel_stack(),
         ctx_rsp: 0,
@@ -496,6 +505,7 @@ pub fn yield_now() {
 
 /// The other CPUs' timer: a program that has had its turn lets another run.
 pub fn preempt(frame: &TrapFrame) {
+    account(frame);
     if frame.from_user() && running().is_some() {
         yield_now();
     }
@@ -536,7 +546,36 @@ fn wake_sleepers() {
     }
 }
 
+/// CPU time, in timer ticks, over all CPUs: running programs, in the kernel, and idle
+/// (/proc/stat; System Monitor's CPU use).
+pub static CPU_USER: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static CPU_SYSTEM: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static CPU_IDLE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Counts this CPU's tick toward whatever it was doing. Run from each CPU's timer, holding the
+/// kernel lock whenever a task is running (an idle CPU only touches the counters).
+fn account(frame: &TrapFrame) {
+    use core::sync::atomic::Ordering::Relaxed;
+    match running() {
+        Some(pid) => {
+            let user = frame.from_user();
+            if let Some(p) = sched().procs.get_mut(&pid) {
+                if user {
+                    p.utime += 1;
+                } else {
+                    p.stime += 1;
+                }
+            }
+            if user { &CPU_USER } else { &CPU_SYSTEM }.fetch_add(1, Relaxed);
+        }
+        None => {
+            CPU_IDLE.fetch_add(1, Relaxed);
+        }
+    }
+}
+
 pub fn timer_tick(frame: &TrapFrame) {
+    account(frame);
     // Time passing wakes sleepers (for timeouts) but isn't a change in anything they watch.
     wake_sleepers();
     if frame.from_user() && running().is_some() {
@@ -775,6 +814,7 @@ pub fn exec(frame: &mut TrapFrame, path: &str, args: &[String], env: &[String]) 
         }
     }
     p.handlers = Shared::new(handlers);
+    p.altstack = None; // it was in the old program's memory
     if let Some(uid) = grant.0 {
         p.creds.euid = uid;
     }

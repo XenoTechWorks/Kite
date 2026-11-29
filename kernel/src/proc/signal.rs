@@ -39,6 +39,11 @@ pub const SIG_DFL: u64 = 0;
 pub const SIG_IGN: u64 = 1;
 
 const SA_RESTORER: u64 = 0x0400_0000;
+const SA_ONSTACK: u64 = 0x0800_0000;
+const SS_ONSTACK: u64 = 1;
+const SS_DISABLE: u64 = 2;
+/// Linux's MINSIGSTKSZ for x86-64.
+const MIN_ALTSTACK: u64 = 2048;
 const SA_RESTART: u64 = 0x1000_0000;
 const SA_NODEFER: u64 = 0x4000_0000;
 const SA_RESETHAND: u64 = 0x8000_0000;
@@ -344,9 +349,16 @@ fn start_handler(p: &mut Process, frame: &mut TrapFrame, sig: usize, info: Info,
     let mut fpu = super::FpuState([0; 512]);
     unsafe { asm!("fxsave [{}]", in(reg) &mut fpu) };
 
-    // Below the red zone: the FPU state (64-byte aligned), then the frame, placed so the handler
-    // starts with the stack aligned as if it had been called.
-    let fpu_at = (frame.rsp - 128 - 512) & !63;
+    // Where the handler runs: the thread's alternate stack, if the handler asks for it and the
+    // thread isn't on it already; else below the red zone of the stack it was on.
+    let on_alt = on_altstack(p, frame.rsp);
+    let top = match p.altstack {
+        Some((sp, size)) if action.flags & SA_ONSTACK != 0 && !on_alt => sp + size,
+        _ => frame.rsp - 128,
+    };
+    // The FPU state (64-byte aligned), then the frame, placed so the handler starts with the
+    // stack aligned as if it had been called.
+    let fpu_at = (top - 512) & !63;
     let base = ((fpu_at - FRAME_SIZE as u64) & !15) - 8;
     let stack_low = super::STACK_TOP - super::STACK_LIMIT;
     if base >= stack_low && base < super::STACK_TOP {
@@ -356,7 +368,15 @@ fn start_handler(p: &mut Process, frame: &mut TrapFrame, sig: usize, info: Info,
     let mut f = [0u8; FRAME_SIZE];
     let mut put = |at: usize, v: u64| f[at..at + 8].copy_from_slice(&v.to_le_bytes());
     put(0, action.restorer);
-    put(UC + 16 + 8, 2); // uc_stack.ss_flags = SS_DISABLE
+    // uc_stack: the alternate stack, as sigaltstack would report it at the interruption.
+    match p.altstack {
+        Some((sp, size)) => {
+            put(UC + 16, sp);
+            put(UC + 24, if on_alt { SS_ONSTACK } else { 0 });
+            put(UC + 32, size);
+        }
+        None => put(UC + 24, SS_DISABLE),
+    }
     for (i, r) in registers(frame).iter().enumerate() {
         put(MCONTEXT + i * 8, *r);
     }
@@ -446,6 +466,49 @@ pub fn sigreturn(frame: &mut TrapFrame) -> Result<u64, Errno> {
         unsafe { asm!("fxrstor [{}]", in(reg) &fpu) };
     }
     Ok(frame.rax)
+}
+
+fn on_altstack(p: &Process, sp: u64) -> bool {
+    matches!(p.altstack, Some((base, size)) if sp > base && sp <= base + size)
+}
+
+/// sigaltstack(ss, old_ss): sets (or turns off) the thread's alternate signal stack, and says what
+/// it was. A `stack_t` is ss_sp (8 bytes), ss_flags (4, then 4 of padding), ss_size (8).
+pub fn sigaltstack(sp: u64, new: u64, old: u64) -> Result<u64, Errno> {
+    let p = current();
+    let on = on_altstack(p, sp);
+    if old != 0 {
+        let mut out = [0u8; 24];
+        match p.altstack {
+            Some((base, size)) => {
+                out[0..8].copy_from_slice(&base.to_le_bytes());
+                out[8..12].copy_from_slice(&(if on { SS_ONSTACK } else { 0 } as u32).to_le_bytes());
+                out[16..24].copy_from_slice(&size.to_le_bytes());
+            }
+            None => out[8..12].copy_from_slice(&(SS_DISABLE as u32).to_le_bytes()),
+        }
+        user::write(p.space(), old, &out)?;
+    }
+    if new != 0 {
+        let raw = user::read_vec(p.space(), new, 24)?;
+        let base = u64::from_le_bytes(raw[0..8].try_into().unwrap());
+        // SS_AUTODISARM (bit 31) is accepted and not acted on.
+        let flags = u32::from_le_bytes(raw[8..12].try_into().unwrap()) as u64 & !(1 << 31);
+        let size = u64::from_le_bytes(raw[16..24].try_into().unwrap());
+        if on {
+            return Err(EPERM); // can't change it while running on it
+        }
+        if flags & SS_DISABLE != 0 {
+            p.altstack = None;
+        } else if flags & !SS_ONSTACK != 0 {
+            return Err(EINVAL);
+        } else if size < MIN_ALTSTACK {
+            return Err(ENOMEM);
+        } else {
+            p.altstack = Some((base, size));
+        }
+    }
+    Ok(0)
 }
 
 /// rt_sigsuspend: waits for a signal with a temporary mask; the old mask comes back after the handler.

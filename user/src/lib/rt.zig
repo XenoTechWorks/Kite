@@ -10,6 +10,10 @@
 const std = @import("std");
 pub const sys = @import("sys.zig");
 
+/// The system's own libraries (/usr/lib, where build.sh puts the build machine's) come first: a
+/// package's older copy of one (Ubuntu's libssl, say) mustn't be picked over it.
+pub const library_path = "LD_LIBRARY_PATH=/usr/lib:/usr/lib64:/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu";
+
 pub const Args = struct {
     argv: []const [*:0]const u8,
     envp: [*:null]const ?[*:0]const u8,
@@ -30,6 +34,15 @@ pub const Args = struct {
     }
 };
 
+/// The environment, for code that isn't handed Args (the toolkit, say).
+pub var environ: [*:null]const ?[*:0]const u8 = &empty_env;
+const empty_env = [_:null]?[*:0]const u8{};
+
+/// The value of an environment variable.
+pub fn getenv(name: []const u8) ?[]const u8 {
+    return (Args{ .argv = &.{}, .envp = environ }).env(name);
+}
+
 pub export fn _start() callconv(.naked) noreturn {
     asm volatile (
         \\ xor %%ebp, %%ebp
@@ -46,6 +59,7 @@ fn start(sp: [*]const usize) callconv(.c) noreturn {
     const argc = sp[0];
     const argv: [*]const [*:0]const u8 = @ptrCast(sp + 1);
     const envp: [*:null]const ?[*:0]const u8 = @ptrCast(sp + 2 + argc);
+    environ = envp;
     const code = @import("root").main(.{ .argv = argv[0..argc], .envp = envp });
     out.flush();
     err.flush();

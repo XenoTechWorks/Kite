@@ -155,7 +155,7 @@ pub fn main(args: rt.Args) u8 {
         rt.err.write("usage: pictures FILE\n");
         return 2;
     };
-    font = gui.Font.load(gui.theme.font_path) orelse return 1;
+    font = gui.Font.load(gui.fontPath()) orelse return 1;
     win = gui.Window.open("Pictures", 960, 640) orelse {
         rt.err.write("pictures: can't open a window\n");
         return 1;

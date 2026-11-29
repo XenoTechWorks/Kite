@@ -16,6 +16,16 @@ const Rect = canvas_mod.Rect;
 const Font = @import("font.zig").Font;
 const win = @import("window.zig");
 const sys = @import("../sys.zig");
+const rt = @import("../rt.zig");
+
+/// The interface font: $GUI_FONT, or the system's.
+pub fn fontPath() [*:0]const u8 {
+    const S = struct {
+        var buf: [256]u8 = undefined;
+    };
+    const f = rt.getenv("GUI_FONT") orelse return theme.font_path;
+    return (std.fmt.bufPrintSentinel(&S.buf, "{s}", .{f}, 0) catch return theme.font_path).ptr;
+}
 const textbuf = @import("../textbuf.zig");
 pub const TextView = @import("textview.zig").TextView;
 
@@ -218,7 +228,7 @@ pub const App = struct {
     mono: ?*Font = null,
 
     pub fn init(title: [:0]const u8) ?*App {
-        const font = Font.load(theme.font_path) orelse return null;
+        const font = Font.load(fontPath()) orelse return null;
         const app = std.heap.page_allocator.create(App) catch return null;
         app.* = .{ .arena = std.heap.ArenaAllocator.init(std.heap.page_allocator), .font = font, .title = title };
         return app;

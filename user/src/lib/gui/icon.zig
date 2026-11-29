@@ -1,4 +1,5 @@
-//! Icons from the icon theme: KDE's Oxygen, in /usr/share/icons/oxygen/<size>x<size>/<name>.png
+//! Icons from the icon theme: Papirus (rendered to PNG by tools/papirus.py), falling back to KDE's
+//! Oxygen for any name Papirus lacks, in /usr/share/icons/<theme>/<size>x<size>/<name>.png
 //! at 16, 22, 32, 48 and 64 pixels. Each is decoded once (lib/png.zig) and drawn with its
 //! transparency, from the smallest stored size at least as big as asked (scaled down smoothly if it
 //! isn't exactly that size).
@@ -9,6 +10,8 @@ const file = @import("../file.zig");
 const png = @import("../png.zig");
 
 const sizes = [_]u32{ 16, 22, 32, 48, 64 };
+/// Searched in order.
+const themes = [_][]const u8{ "papirus", "oxygen" };
 
 const Entry = struct { name: [48]u8, len: usize, size: u32, image: ?png.Image };
 var cache: [160]?Entry = @splat(null);
@@ -47,12 +50,15 @@ fn load(name: []const u8, size: u32) ?png.Image {
             free = k;
         }
     }
-    var path: [128]u8 = undefined;
-    const p = std.fmt.bufPrint(&path, "/usr/share/icons/oxygen/{d}x{d}/{s}.png\x00", .{ size, size, name }) catch return null;
     const decoded: ?png.Image = blk: {
-        const data = file.read(@ptrCast(p.ptr)) catch break :blk null;
-        defer std.heap.page_allocator.free(data);
-        break :blk png.decode(data) catch null;
+        for (themes) |theme| {
+            var path: [128]u8 = undefined;
+            const p = std.fmt.bufPrint(&path, "/usr/share/icons/{s}/{d}x{d}/{s}.png\x00", .{ theme, size, size, name }) catch break :blk null;
+            const data = file.read(@ptrCast(p.ptr)) catch continue;
+            defer std.heap.page_allocator.free(data);
+            break :blk png.decode(data) catch continue;
+        }
+        break :blk null;
     };
     if (free) |k| {
         var e = Entry{ .name = undefined, .len = name.len, .size = size, .image = decoded };

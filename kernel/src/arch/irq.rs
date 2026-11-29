@@ -61,6 +61,7 @@ pub fn handle(frame: &mut TrapFrame) {
             TICKS.fetch_add(1, Ordering::Relaxed);
             crate::drivers::virtio_input::poll();
             crate::drivers::virtio_net::poll();
+            crate::drivers::virtio_snd::poll();
             crate::net::tcp::tick();
             crate::proc::timer::tick();
         }
