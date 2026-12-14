@@ -129,10 +129,15 @@ const Screen = struct {
         s.win.close();
     }
 
+    /// A low screen (640x480, 800x600): a smaller clock, and everything closer together.
+    fn low(s: *const Screen) bool {
+        return s.win.canvas.h < 660;
+    }
+
     fn cardRect(s: *const Screen) Rect {
         const w: i32 = @intCast(s.win.canvas.w);
         const h: i32 = @intCast(s.win.canvas.h);
-        return .{ .x = @divTrunc(w - card_w, 2), .y = @divTrunc(h - card_h, 2) + 40, .w = card_w, .h = card_h };
+        return .{ .x = @divTrunc(w - card_w, 2), .y = @divTrunc(h - card_h, 2) + @as(i32, if (s.low()) -8 else 40), .w = card_w, .h = card_h };
     }
 
     fn fieldRect(s: *const Screen) Rect {
@@ -148,7 +153,7 @@ const Screen = struct {
     fn powerRect(s: *const Screen, which: Hit) Rect {
         const w: i32 = @intCast(s.win.canvas.w);
         const h: i32 = @intCast(s.win.canvas.h);
-        return .{ .x = w - (if (which == .off) @as(i32, 140) else 276), .y = h - 56, .w = 124, .h = 34 };
+        return .{ .x = w - (if (which == .off) @as(i32, 140) else 276), .y = h - @as(i32, if (s.low()) 44 else 56), .w = 124, .h = 34 };
     }
 
     /// Where the others who can log in are: a row of names under the card.
@@ -157,7 +162,7 @@ const Screen = struct {
         const n: i32 = @intCast(people.len);
         const c = s.cardRect();
         const x0 = @divTrunc(@as(i32, @intCast(s.win.canvas.w)) - n * each + 12, 2);
-        return .{ .x = x0 + @as(i32, @intCast(i)) * each, .y = c.bottom() + 22, .w = each - 12, .h = 40 };
+        return .{ .x = x0 + @as(i32, @intCast(i)) * each, .y = c.bottom() + @as(i32, if (s.low()) 8 else 22), .w = each - 12, .h = 40 };
     }
 
     fn hitAt(s: *const Screen, x: i32, y: i32) Hit {
@@ -227,8 +232,9 @@ const Screen = struct {
             std.fmt.bufPrint(&buf, "{d:0>2}:{d:0>2}", .{ hour, day_minutes % 60 }) catch ""
         else
             std.fmt.bufPrint(&buf, "{d}:{d:0>2} {s}", .{ (hour + 11) % 12 + 1, day_minutes % 60, if (hour < 12) "AM" else "PM" }) catch "";
-        s.centered(76, card.y - 84, clock, text);
-        s.centered(18, card.y - 48, dateText(&buf, @intCast(@divTrunc(s.minute, 1440))), dim);
+        const date_up: i32 = if (s.low()) 16 else 48;
+        s.centered(if (s.low()) 40 else 76, card.y - date_up - @as(i32, if (s.low()) 26 else 36), clock, text);
+        s.centered(if (s.low()) 15 else 18, card.y - date_up, dateText(&buf, @intCast(@divTrunc(s.minute, 1440))), dim);
 
         if (people.len == 0) {
             s.label(15, card, "Nobody can log in here.", text);

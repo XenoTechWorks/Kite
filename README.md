@@ -97,3 +97,9 @@ kept. Building it yourself gives you one.
 Curious how it all works? **[Kite in detail](docs/details.md)** goes through every part, with the
 [roadmap](docs/details.md#roadmap) and the
 [licenses](docs/details.md#licenses-of-whats-used) of everything Kite is built on.
+
+## License
+
+Kite's own code is under the [MIT license](LICENSE): use it, change it and share it, as long as you
+keep the notice. The icons, wallpapers, fonts and programs by other people that come with it keep
+[their own licenses](docs/details.md#licenses-of-whats-used).

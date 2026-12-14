@@ -36,7 +36,6 @@ const (
 	danger    = 0x8f3a3a
 	leaveW    = 40 // the leaving menu's button, at the right end
 	headH     = 30 // a heading in a menu
-	colRows   = 17 // how many apps go in one column
 )
 
 // What the pointer can be over in the bar, besides the window buttons (0, 1, ...).
@@ -320,48 +319,44 @@ func (p *panel) barPointer(x, y float64, button uint32, pressed bool) {
 // ---- the menus ----
 
 // appsMenu fills in the Apps menu: the apps, then what Lumen can do, and beside them what
-// Software installed (read afresh each time, so something just installed is there).
+// Software installed (read afresh each time, so something just installed is there). What doesn't
+// fit under the bar goes on in another column.
 func (p *panel) appsMenu() {
-	y := menuPad
-	add := func(ap app) {
-		p.rows = append(p.rows, row{app: ap, r: image.Rect(menuPad, y, menuW-menuPad, y+menuRow)})
-		y += menuRow
+	bottom := p.a.ScreenH - barH - 8 - menuPad
+	x, y, h := 0, menuPad, 0
+	add := func(r row, rowH int) {
+		if y+rowH > bottom && y > menuPad {
+			x, y = x+menuW, menuPad
+		}
+		r.r = image.Rect(x+menuPad, y, x+menuW-menuPad, y+rowH)
+		p.rows = append(p.rows, r)
+		y += rowH
+		h = max(h, y)
 	}
 	for _, ap := range catalog {
 		if wayland.Exists(ap.path) && (ap.needs == "" || wayland.Exists(ap.needs)) || os.Getenv("PANEL_ALL_APPS") != "" {
-			add(ap)
+			add(row{app: ap}, menuRow)
 		}
 	}
 	if len(p.rows) == 0 {
-		p.rows = append(p.rows, row{app: app{name: "No apps installed"}, r: image.Rect(menuPad, y, menuW-menuPad, y+headH), heading: true})
-		y += headH
+		add(row{app: app{name: "No apps installed"}, heading: true}, headH)
 	}
 	if p.control != nil {
-		p.rows = append(p.rows, row{r: image.Rect(menuPad, y, menuW-menuPad, y+sepH)})
-		y += sepH
+		if y+sepH+menuRow <= bottom { // (a new column needs no line above it)
+			add(row{}, sepH)
+		}
 		for _, ap := range extras {
-			add(ap)
+			add(row{app: ap}, menuRow)
 		}
 	}
-	w, h := menuW, y
 	for i, ap := range installed() {
-		col, at := i/(colRows-1), i%(colRows-1)
-		x := menuW * (1 + col)
-		if at == 0 {
-			title := ""
-			if col == 0 {
-				title = "Installed with Software"
-			}
-			if title != "" {
-				p.rows = append(p.rows, row{app: app{name: title}, r: image.Rect(x+menuPad, menuPad, x+menuW-menuPad, menuPad+headH), heading: true})
-			}
-			w = x + menuW
+		if i == 0 {
+			x, y = x+menuW, menuPad
+			add(row{app: app{name: "Installed with Software"}, heading: true}, headH)
 		}
-		y := menuPad + headH + at*menuRow
-		p.rows = append(p.rows, row{app: ap, r: image.Rect(x+menuPad, y, x+menuW-menuPad, y+menuRow)})
-		h = max(h, y+menuRow)
+		add(row{app: ap}, menuRow)
 	}
-	p.menuSize = image.Pt(w, h+menuPad)
+	p.menuSize = image.Pt(x+menuW, h+menuPad)
 }
 
 // leaveMenu fills in the leaving menu: who is logged in, and the ways out.

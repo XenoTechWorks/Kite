@@ -219,6 +219,8 @@ pub const App = struct {
     title: [:0]const u8,
     window: win.Window = undefined,
     root: *Widget = undefined,
+    /// Shown instead of the usual widgets when those don't fit on the screen.
+    small: ?*Widget = null,
     focus: ?*Widget = null,
     /// Show which widget has the keyboard (after Tab, like GTK; not after clicks).
     focus_visible: bool = false,
@@ -356,7 +358,10 @@ pub const App = struct {
         const w = @max(min_w, @as(u32, @intCast(size[0])));
         const h = @max(min_h, @as(u32, @intCast(size[1])));
         app.window = win.Window.open(app.title, w, h) orelse return 1;
-        app.layout(root, app.window.canvas.bounds());
+        if (app.small) |small| {
+            if (size[0] > app.window.canvas.w or size[1] > app.window.canvas.h) app.root = small;
+        }
+        app.layout(app.root, app.window.canvas.bounds());
         while (!app.quit) {
             // Draw once the events that are waiting have all been handled.
             if (app.dirty and !app.window.pending()) {
@@ -377,6 +382,16 @@ pub const App = struct {
         }
         app.window.close();
         return 0;
+    }
+
+    /// Puts other children in a box, such as another page.
+    pub fn setChildren(app: *App, w: *Widget, children: []const *Widget) void {
+        w.kind.box.children = app.arena.allocator().dupe(*Widget, children) catch return;
+        app.focus = null;
+        app.hover = null;
+        app.pressed = null;
+        app.layout(app.root, app.window.canvas.bounds());
+        app.dirty = true;
     }
 
     /// Ends run() after the current event.

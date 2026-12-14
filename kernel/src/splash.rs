@@ -23,7 +23,8 @@ struct Layout {
 }
 
 fn layout(w: i32, h: i32) -> Layout {
-    let (cx, cy) = (w / 2, h / 2 - 80);
+    // (Higher up on a low screen, where the bootloader's menu needs the room.)
+    let (cx, cy) = (w / 2, h / 2 - 80 - ((720 - h) / 5).clamp(0, 50));
     let bar_w = 280;
     Layout { cx, cy, bar_x: (w - bar_w) / 2, bar_y: cy + 200, bar_w }
 }

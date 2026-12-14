@@ -14,6 +14,8 @@ type Window struct {
 
 // NewWindow makes a window with a title.
 func NewWindow(a *App, title string, w, h int) (*Window, error) {
+	// No larger than the screen, with room for the panel and the title bar.
+	w, h = min(w, max(200, a.ScreenW-8)), min(h, max(200, a.ScreenH-76))
 	if a.wmBase == 0 {
 		return nil, errors.New("wayland: the compositor lacks xdg_wm_base")
 	}

@@ -11,6 +11,7 @@
 #   CPUS=2 ./run.sh              how many CPUs (default 4)
 #   MEM=2G ./run.sh              how much RAM (default 1G; games want more)
 #   AUDIO=pa ./run.sh            another QEMU sound driver (pipewire is the default; none: silent)
+#   MONITOR=2560x1440 ./run.sh   a monitor of that size (1280x800 otherwise)
 #   DISPLAY_BACKEND=sdl ./run.sh another QEMU display (gtk is the default; gtk,gl=on also works)
 # With out/software built (python3 software/build.py), it also serves that to Software.
 set -euo pipefail
@@ -137,6 +138,14 @@ echo "QEMU: $how, ${CPUS:-4} CPUs, ${MEM:-1G} RAM, display ${DISPLAY_BACKEND:-gt
 # Sound: a virtio sound card, played through PipeWire (AUDIO=pa, alsa, ... for another of QEMU's
 # audio drivers; AUDIO=none for a silent card).
 sound=(-audiodev "${AUDIO:-pipewire},id=snd0" -device virtio-sound-pci,audiodev=snd0)
+# The monitor: QEMU's graphics card tells Kite its size, as a real one does.
+if [[ -n "${MONITOR:-}" ]]; then
+    if [[ ! "$MONITOR" =~ ^([0-9]+)x([0-9]+)$ ]]; then
+        echo "MONITOR is a size, like 2560x1440" >&2
+        exit 1
+    fi
+    display+=(-vga none -device "VGA,xres=${BASH_REMATCH[1]},yres=${BASH_REMATCH[2]},vgamem_mb=64")
+fi
 qemu-system-x86_64 -M q35 "${accel[@]}" -cpu max -m "${MEM:-1G}" -smp "${CPUS:-4}" "${boot[@]}" \
     -device virtio-tablet-pci,disable-legacy=on "${sound[@]}" \
     -netdev user,id=n0 -device virtio-net-pci,netdev=n0,disable-legacy=on \

@@ -4,6 +4,8 @@
 
 const std = @import("std");
 const uefi = std.os.uefi;
+const edid = @import("edid.zig");
+const pci = @import("pci.zig");
 const Gop = uefi.protocol.GraphicsOutput;
 
 pub const Atlas = struct {
@@ -51,10 +53,25 @@ pub const quiet = 0x8b929e;
 /// The mark: see tools/mark.py.
 const mark = @embedFile("mark");
 
+pub const Size = struct { w: u32, h: u32 };
+
+/// How many of the screen's pixels make one of Kite's, each way: 2 on a 4K screen, where
+/// everything would be tiny otherwise. The kernel does the same (console.rs).
+pub fn scaleFor(w: u32, h: u32) u32 {
+    return @max(1, @min(w / 1920, h / 1080));
+}
+
+/// Where red and blue are in a pixel.
+pub const Shifts = struct { red: u8, green: u8, blue: u8 };
+
 pub const Screen = struct {
     gop: *Gop,
+    /// The size things are drawn at: the mode's, divided by the scale.
     w: i32,
     h: i32,
+    scale: u32,
+    /// A few rows at the mode's own size, when the scale isn't 1.
+    wide: []u32,
     /// The picture being made, 0xRRGGBB, and the scene behind the menu.
     back: []u32,
     scene: []u32,
@@ -63,52 +80,108 @@ pub const Screen = struct {
 
     pub const bar_w = 280;
 
-    /// Finds the screen, in a mode the kernel can use. Null without one.
-    pub fn init() ?Screen {
+    const wide_rows = 64;
+
+    /// Finds the screen, in a mode the kernel can use: the size `asked` for (limine.conf's
+    /// `resolution`), or else the monitor's own. Null without one.
+    pub fn init(asked: ?Size) ?Screen {
         const bs = uefi.system_table.boot_services.?;
         const gop = (bs.locateProtocol(Gop, null) catch null) orelse return null;
-        chooseMode(gop);
+        chooseMode(gop, asked);
         const info = gop.mode.info;
         if (!usable(info)) return null;
-        const n = @as(usize, info.horizontal_resolution) * info.vertical_resolution;
-        const room = bs.allocatePool(.loader_data, n * 8) catch return null;
+        const scale = scaleFor(info.horizontal_resolution, info.vertical_resolution);
+        const w = info.horizontal_resolution / scale;
+        const h = info.vertical_resolution / scale;
+        const n = @as(usize, w) * h;
+        const extra: usize = if (scale > 1) @as(usize, w) * scale * wide_rows else 0;
+        const room = bs.allocatePool(.loader_data, (n * 2 + extra) * 4) catch return null;
         const pixels: [*]u32 = @ptrCast(@alignCast(room.ptr));
         var self: Screen = .{
             .gop = gop,
-            .w = @intCast(info.horizontal_resolution),
-            .h = @intCast(info.vertical_resolution),
+            .w = @intCast(w),
+            .h = @intCast(h),
+            .scale = scale,
+            .wide = pixels[n * 2 ..][0..extra],
             .back = pixels[0..n],
             .scene = pixels[n .. n * 2],
             .cx = 0,
             .cy = 0,
         };
         self.cx = @divTrunc(self.w, 2);
-        self.cy = @divTrunc(self.h, 2) - 80;
+        // (Higher up on a low screen, so the menu has room.)
+        self.cy = @divTrunc(self.h, 2) - 80 - std.math.clamp(@divTrunc(720 - self.h, 5), 0, 50);
         self.drawScene();
         return self;
     }
 
     fn usable(info: *const Gop.Mode.Info) bool {
-        return info.pixel_format == .blue_green_red_reserved_8_bit_per_color and info.horizontal_resolution >= 640 and info.vertical_resolution >= 480;
+        return shiftsOf(info) != null and info.horizontal_resolution >= 640 and info.vertical_resolution >= 480;
     }
 
-    /// The mode the firmware picked is usually the panel's own. When it's one the kernel can't
-    /// use, or tiny, the largest up to 1920x1200.
-    fn chooseMode(gop: *Gop) void {
+    /// Where a mode keeps its colors. Null when it isn't 8 bits each in 32, or can't be drawn on.
+    fn shiftsOf(info: *const Gop.Mode.Info) ?Shifts {
+        return switch (info.pixel_format) {
+            .blue_green_red_reserved_8_bit_per_color => .{ .red = 16, .green = 8, .blue = 0 },
+            .red_green_blue_reserved_8_bit_per_color => .{ .red = 0, .green = 8, .blue = 16 },
+            .bit_mask => .{
+                .red = shiftOf(info.pixel_information.red_mask) orelse return null,
+                .green = shiftOf(info.pixel_information.green_mask) orelse return null,
+                .blue = shiftOf(info.pixel_information.blue_mask) orelse return null,
+            },
+            else => null,
+        };
+    }
+
+    fn shiftOf(mask: u32) ?u8 {
+        if (mask == 0) return null;
+        const shift: u5 = @intCast(@ctz(mask));
+        return if (mask >> shift == 0xff) shift else null;
+    }
+
+    pub fn shifts(self: *const Screen) Shifts {
+        return shiftsOf(self.gop.mode.info).?; // (init checked)
+    }
+
+    /// The size asked for, else the monitor's own, else the largest that fits in it. When nobody
+    /// knows the monitor's, the mode the firmware picked, unless that's tiny or of no use to the
+    /// kernel: then the largest up to 1920x1200.
+    fn chooseMode(gop: *Gop, asked: ?Size) void {
         const now = gop.mode.info;
-        if (usable(now) and now.horizontal_resolution >= 1024) return;
+        const known = asked orelse monitorSize();
+        if (known == null and usable(now) and now.horizontal_resolution >= 1024) return;
+        const most: Size = known orelse .{ .w = 1920, .h = 1200 };
         var best: ?u32 = null;
-        var area: u64 = if (usable(now)) @as(u64, now.horizontal_resolution) * now.vertical_resolution else 0;
+        var area: u64 = 0;
         for (0..gop.mode.max_mode) |i| {
             const info = gop.queryMode(@intCast(i)) catch continue;
-            if (!usable(info) or info.horizontal_resolution > 1920 or info.vertical_resolution > 1200) continue;
+            if (!usable(info) or info.horizontal_resolution > most.w or info.vertical_resolution > most.h) continue;
+            // Graphics cards keep rows at round lengths. QEMU's firmware says 1366 for a row the card
+            // makes 1360 long, and the picture would come out slanted.
+            if (info.pixels_per_scan_line % 8 != 0) continue;
             const a = @as(u64, info.horizontal_resolution) * info.vertical_resolution;
-            if (a > area) {
+            // (Of two as large, the one that's on already.)
+            if (a > area or (a == area and i == gop.mode.mode)) {
                 area = a;
                 best = @intCast(i);
             }
         }
-        if (best) |i| gop.setMode(i) catch {};
+        if (best) |i| if (i != gop.mode.mode) gop.setMode(i) catch {};
+    }
+
+    /// The size the monitor says is its own.
+    fn monitorSize() ?Size {
+        const bs = uefi.system_table.boot_services.?;
+        inline for (.{ uefi.protocol.edid.Active, uefi.protocol.edid.Discovered }) |Edid| {
+            if (bs.locateProtocol(Edid, null) catch null) |found| {
+                if (found.edid) |bytes| {
+                    if (edid.size(bytes[0..found.size_of_edid])) |s| return .{ .w = s[0], .h = s[1] };
+                }
+            }
+        }
+        const bytes = pci.qemuEdid() orelse return null;
+        const s = edid.size(&bytes) orelse return null;
+        return .{ .w = s[0], .h = s[1] };
     }
 
     /// Puts the scene back, to draw on afresh.
@@ -117,8 +190,7 @@ pub const Screen = struct {
     }
 
     pub fn show(self: *Screen) void {
-        const w: usize = @intCast(self.w);
-        self.gop.blt(@ptrCast(self.back.ptr), .blt_buffer_to_video, 0, 0, 0, 0, w, @intCast(self.h), w * 4) catch {};
+        self.showRows(0, self.h);
     }
 
     /// Shows only some rows.
@@ -126,7 +198,25 @@ pub const Screen = struct {
         const w: usize = @intCast(self.w);
         const y: usize = @intCast(std.math.clamp(top, 0, self.h));
         const n: usize = @intCast(std.math.clamp(rows, 0, self.h - @as(i32, @intCast(y))));
-        self.gop.blt(@ptrCast(self.back.ptr), .blt_buffer_to_video, 0, y, 0, y, w, n, w * 4) catch {};
+        if (self.scale == 1) {
+            self.gop.blt(@ptrCast(self.back.ptr), .blt_buffer_to_video, 0, y, 0, y, w, n, w * 4) catch {};
+            return;
+        }
+        // Enlarged, a band at a time.
+        const s: usize = self.scale;
+        const band = @max(1, wide_rows / s);
+        const out = w * s;
+        var done: usize = 0;
+        while (done < n) {
+            const count = @min(band, n - done);
+            for (0..count) |row| {
+                const line = self.wide[row * s * out ..][0..out];
+                for (self.back[(y + done + row) * w ..][0..w], 0..) |p, x| @memset(line[x * s ..][0..s], p);
+                for (1..s) |again| @memcpy(self.wide[(row * s + again) * out ..][0..out], line);
+            }
+            self.gop.blt(@ptrCast(self.wide.ptr), .blt_buffer_to_video, 0, 0, 0, (y + done) * s, out, count * s, out * 4) catch {};
+            done += count;
+        }
     }
 
     fn plot(self: *Screen, x: i32, y: i32, color: u32, alpha: u32) void {

@@ -152,11 +152,11 @@ extern "C" fn kmain() -> ! {
     let hhdm = HHDM.response().expect("no HHDM response").offset;
     let memmap = MEMMAP.response().expect("no memory map").entries();
     mm::init(hhdm, memmap);
+    boot::set_cmdline(CMDLINE.response().map_or("", |r| r.cmdline()));
     let screen = FRAMEBUFFER.response().and_then(|r| r.framebuffers().first().copied());
     if let Some(fb) = screen {
         console::init(fb);
     }
-    boot::set_cmdline(CMDLINE.response().map_or("", |r| r.cmdline()));
     announce(&alloc::format!("\x1b[1;36mKite\x1b[0m {VERSION}\n\n"));
     // On the way to the desktop, the splash (the messages are written under it); with `text`,
     // just the messages.

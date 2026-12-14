@@ -33,6 +33,9 @@ var person_pass: *gui.Widget = undefined;
 var person_status: *gui.Widget = undefined;
 var start_toggle: *gui.Widget = undefined;
 var am_root = false;
+/// On a small screen: the parts, and where the one chosen is.
+var pages: [4]*gui.Widget = undefined;
+var page_box: *gui.Widget = undefined;
 
 fn readFile(path: [*:0]const u8, buf: []u8) []const u8 {
     const fd: i32 = switch (sys.open(path, sys.O_RDONLY, 0)) {
@@ -206,6 +209,11 @@ fn startChanged(_: *gui.App, _: ?*anyopaque) void {
     lumenconf.save();
 }
 
+fn showPage(app: *gui.App, ctx: ?*anyopaque) void {
+    const page: **gui.Widget = @ptrCast(@alignCast(ctx.?));
+    app.setChildren(page_box, &.{page.*});
+}
+
 fn row(app: *gui.App, label: []const u8, w: *gui.Widget) *gui.Widget {
     const l = app.label(label, .{ .dim = true });
     w.expand = true;
@@ -310,6 +318,13 @@ pub fn main(_: rt.Args) u8 {
         app.label("Settings", .{ .size = 22 }),
         app.hbox(.{ .spacing = 24 }, &.{ about, app.separator(), network, app.separator(), accounts }),
     });
+    // On a screen too small for all of it, a page at a time.
+    pages = .{ about, network, password, others };
+    page_box = app.vbox(.{ .expand = true }, &.{about});
+    var tabs: [pages.len]*gui.Widget = undefined;
+    for (&tabs, [_][]const u8{ "Computer", "Network", "Password", if (am_root) "People" else "More" }, &pages) |*tab, name, *page|
+        tab.* = app.button(name, .{ .f = showPage, .ctx = @ptrCast(page) });
+    app.small = app.vbox(.{ .padding = 16, .spacing = 14 }, &.{ app.hbox(.{ .spacing = 8 }, &tabs), page_box });
     showNetwork();
     tick(app, null);
     app.every(1000, .{ .f = tick });

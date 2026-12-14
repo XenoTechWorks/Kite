@@ -120,8 +120,9 @@ pub const Wl = struct {
             c.put(2);
             c.end();
         }
-        self.want_w = @intCast(w);
-        self.want_h = @intCast(h);
+        // No larger than the screen, with room for the panel and the title bar.
+        self.want_w = @intCast(@min(w, @max(200, self.screen_w -| 8)));
+        self.want_h = @intCast(@min(h, @max(200, self.screen_h -| 76)));
         c.begin(self.surface, 6); // commit: asks for the first configure
         c.end();
         // Wait (up to two seconds) for it.

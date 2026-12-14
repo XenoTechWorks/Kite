@@ -20,6 +20,9 @@ type App struct {
 	Conn    *Conn
 	Globals Globals
 
+	// ScreenW and ScreenH are the screen's size in pixels.
+	ScreenW, ScreenH int
+
 	compositor, shm, wmBase, layerShell, seat uint32
 
 	surfaces              map[uint32]*Surface
@@ -43,7 +46,7 @@ func NewApp() (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &App{Conn: c, Globals: g, surfaces: map[uint32]*Surface{}}
+	a := &App{Conn: c, Globals: g, surfaces: map[uint32]*Surface{}, ScreenW: 1280, ScreenH: 800}
 	a.compositor = g.Bind(c, "wl_compositor", 4, nil)
 	a.shm = g.Bind(c, "wl_shm", 1, nil)
 	a.wmBase = g.Bind(c, "xdg_wm_base", 2, func(op uint16, args *Args) {
@@ -55,6 +58,11 @@ func NewApp() (*App, error) {
 	if a.compositor == 0 || a.shm == 0 {
 		return nil, errors.New("wayland: the compositor lacks wl_compositor or wl_shm")
 	}
+	g.Bind(c, "wl_output", 2, func(op uint16, args *Args) {
+		if op == 1 && args.Uint()&1 != 0 { // mode: the current one
+			a.ScreenW, a.ScreenH = int(args.Int()), int(args.Int())
+		}
+	})
 	a.bindSeat()
 	return a, c.Roundtrip()
 }

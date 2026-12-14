@@ -332,6 +332,11 @@ struct Mouse {
 pub struct Screen {
     fb: *mut u32,
     pitch: usize, // in pixels
+    /// How many of the monitor's pixels make one of ours, each way: 2 on a 4K one, where
+    /// everything would be tiny otherwise. All but `put_row` goes by our pixels.
+    scale: usize,
+    /// Where the framebuffer keeps red, green and blue, when that's not 0xRRGGBB.
+    shifts: Option<[u32; 3]>,
     width: usize,
     height: usize,
     cols: usize,
@@ -362,11 +367,20 @@ unsafe impl Send for Screen {}
 
 pub static CONSOLE: Mutex<Option<Screen>> = Mutex::new(None);
 
+/// The kernel command line's `scale=N`, or what suits the size (as boot/screen.zig does).
+fn scale_for(width: usize, height: usize) -> usize {
+    let most = (width / 640).min(height / 480).max(1);
+    let asked = crate::boot::cmdline().split_whitespace().find_map(|w| w.strip_prefix("scale=")?.parse().ok());
+    asked.unwrap_or((width / 1920).min(height / 1080)).clamp(1, most)
+}
+
 pub fn init(fb: &limine::framebuffer::Framebuffer) {
     if fb.bpp != 32 {
         return;
     }
-    let (width, height) = (fb.width as usize, fb.height as usize);
+    let scale = scale_for(fb.width as usize, fb.height as usize);
+    let (width, height) = (fb.width as usize / scale, fb.height as usize / scale);
+    let shifts = [fb.red_mask_shift as u32, fb.green_mask_shift as u32, fb.blue_mask_shift as u32];
     let cols = width / CELL_W;
     let rows = height / CELL_H;
     let mut console = Term::new(cols, rows, CONSOLE_BG);
@@ -374,6 +388,8 @@ pub fn init(fb: &limine::framebuffer::Framebuffer) {
     let mut screen = Screen {
         fb: fb.address() as *mut u32,
         pitch: fb.pitch as usize / 4,
+        scale,
+        shifts: (shifts != [16, 8, 0]).then_some(shifts),
         width,
         height,
         cols,
@@ -1368,9 +1384,28 @@ impl Screen {
             &self.back
         };
         for y in r.y as usize..r.bottom() as usize {
-            unsafe {
-                let from = source.as_ptr().add(y * w + x0);
-                core::ptr::copy_nonoverlapping(from, self.fb.add(y * self.pitch + x0), x1 - x0);
+            self.put_row(&source[y * w + x0..y * w + x1], x0, y);
+        }
+    }
+
+    /// Puts part of a row, from (x, y) on, on the display.
+    fn put_row(&self, row: &[u32], x: usize, y: usize) {
+        let scale = self.scale;
+        for line in y * scale..(y + 1) * scale {
+            // Inside the framebuffer: the screen is its size divided by the scale.
+            let to = unsafe { self.fb.add(line * self.pitch + x * scale) };
+            if scale == 1 && self.shifts.is_none() {
+                unsafe { core::ptr::copy_nonoverlapping(row.as_ptr(), to, row.len()) };
+                continue;
+            }
+            for (i, &p) in row.iter().enumerate() {
+                let p = match self.shifts {
+                    Some([r, g, b]) => (p >> 16 & 0xff) << r | (p >> 8 & 0xff) << g | (p & 0xff) << b,
+                    None => p,
+                };
+                for n in 0..scale {
+                    unsafe { to.add(i * scale + n).write(p) };
+                }
             }
         }
     }

@@ -45,7 +45,7 @@ fn firmware() *uefi.tables.BootServices {
 pub fn main() uefi.Status {
     firmware().setWatchdogTimer(0, 0, null) catch {};
     serial.print("Kite's bootloader {s}", .{version});
-    screen = Screen.init();
+    screen = Screen.init(null);
     var chosen: usize = 0;
     var waiting = true; // the countdown, until somebody touches a key
     while (true) {
@@ -61,6 +61,9 @@ fn start(chosen: *usize, waiting: bool) Failed!void {
     const volume = files.find(config_path) orelse return fail("Can't find {s} on any disk.", .{config_path});
     const text = volume.read(config_path, null) catch return fail("Can't read {s}.", .{config_path});
     settings = config.parse(text);
+    if (settings.resolution) |r| if (Screen.init(.{ .w = r[0], .h = r[1] })) |s| {
+        screen = s;
+    };
     if (settings.count == 0) return fail("{s} has nothing to start.", .{config_path});
     try choose(chosen, if (waiting) settings.timeout else null);
     try boot(volume, &settings.entries[chosen.*]);
@@ -425,13 +428,15 @@ fn leaveFirmware(buffer: files.Buffer) uefi.tables.MemoryMapSlice {
 fn framebuffer() ?limine.Framebuffer {
     const s = if (screen) |*s| s else return null;
     const mode = s.gop.mode;
+    const shifts = s.shifts();
     return .{
         .address = mode.frame_buffer_base,
         .width = mode.info.horizontal_resolution,
         .height = mode.info.vertical_resolution,
         .pitch = mode.info.pixels_per_scan_line * 4,
-        .red_shift = 16,
-        .blue_shift = 0,
+        .red_shift = shifts.red,
+        .green_shift = shifts.green,
+        .blue_shift = shifts.blue,
     };
 }
 

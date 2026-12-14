@@ -23,6 +23,8 @@ pub const Entry = struct {
 pub const Config = struct {
     /// Seconds before the first entry starts by itself; null waits for a key.
     timeout: ?u32 = 5,
+    /// `resolution: 1920x1080`, instead of the monitor's own size.
+    resolution: ?[2]u32 = null,
     entries: [16]Entry = undefined,
     count: usize = 0,
 };
@@ -42,6 +44,11 @@ pub fn parse(text: []const u8) Config {
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
         const key = line[0..colon];
         const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
+        // (Limine has it in each entry. Here the first one counts, for the menu too.)
+        if (is(key, "resolution")) {
+            if (config.resolution == null) config.resolution = size(value);
+            continue;
+        }
         if (config.count == 0) {
             if (is(key, "timeout")) config.timeout = std.fmt.parseInt(u32, value, 10) catch null;
             continue;
@@ -60,6 +67,19 @@ pub fn parse(text: []const u8) Config {
         }
     }
     return config;
+}
+
+/// "1920x1080", or with the bits per pixel after it as Limine allows ("1920x1080x32").
+fn size(text: []const u8) ?[2]u32 {
+    var parts = std.mem.splitScalar(u8, text, 'x');
+    const w = std.fmt.parseInt(u32, parts.first(), 10) catch return null;
+    const h = std.fmt.parseInt(u32, parts.next() orelse return null, 10) catch return null;
+    return .{ w, h };
+}
+
+test "resolution" {
+    try std.testing.expectEqual([2]u32{ 1920, 1080 }, parse("/Kite\n resolution: 1920x1080x32\n").resolution.?);
+    try std.testing.expectEqual(null, parse("/Kite\n resolution: big\n").resolution);
 }
 
 fn is(a: []const u8, b: []const u8) bool {

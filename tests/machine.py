@@ -29,7 +29,7 @@ def ovmf():
 
 class Machine:
     def __init__(self, disk=None, scratch_disk=True, forward=(), desktop=False, extra_disks=(), uefi_disk=None, smp=None,
-                 software=False, uefi=False):
+                 software=False, uefi=False, monitor=None):
         """disk: a disk image to attach (default: out/disk.img when it exists). With scratch_disk,
         a copy is used, so tests don't change the real one. forward: (host port, guest port) pairs,
         so something on this machine can connect to a server inside the guest. desktop: boot
@@ -39,7 +39,8 @@ class Machine:
         instead of the ISO; it's the only disk. smp: how many CPUs (default: KITE_SMP from the
         environment, else 2). software: serve out/software (software/build.py's packages) where
         the guest's Software looks for them, as run.sh does. uefi: start the ISO with UEFI firmware,
-        so with Kite's bootloader instead of Limine."""
+        so with Kite's bootloader instead of Limine. monitor: its size, (width, height); without,
+        QEMU's usual 1280x800."""
         self.output = b""
         self._scratch = None
         self._server = serve_software() if software else None
@@ -63,6 +64,8 @@ class Machine:
                 "-serial", "stdio", "-display", "none", "-no-reboot",
                 "-monitor", f"unix:{self._monitor},server,nowait",
                 "-qmp", f"unix:{self._monitor}-qmp,server,nowait"]
+        if monitor:
+            args += ["-vga", "none", "-device", "VGA,xres=%d,yres=%d,vgamem_mb=64" % monitor]
         if not desktop:
             args += ["-fw_cfg", "name=opt/kite/cmdline,string=text"]
         if disk:

@@ -39,7 +39,13 @@ it, see the [README](../README.md).
 
 - `/proc` (meminfo, cpuinfo, uptime, stat, mounts, and each process's stat, status, cmdline, exe, fd)
   and the parts of `/sys` programs read today, including the machine's real identity from SMBIOS.
-- The screen uses the Spleen 8x16 font with UTF-8, 160x50 characters at 1280x800.
+- The picture is the monitor's own size: the bootloader asks the firmware what the monitor says about
+  itself (its EDID) and picks that mode, or the largest that fits. On a 4K monitor everything is drawn
+  twice as large. To choose yourself, in `limine.conf`: `resolution: 1920x1080` in an entry, and
+  `scale=1` (or 2, 3...) on its `cmdline`. `MONITOR=2560x1440 ./run.sh --uefi` tries one in QEMU, and
+  `tests/screens.py` seven. The size is set at startup; there's one screen, and Limine (on computers
+  without UEFI) may settle for a smaller mode on large monitors.
+- The text console uses the Spleen 8x16 font with UTF-8, 160x50 characters at 1280x800.
 
 The proof: `hello-static` and `hello-dynamic` are ordinary C programs built by gcc against glibc and
 copied in unchanged, and they run. So do **fastfetch** (built from its own unchanged source) and
@@ -781,6 +787,8 @@ Roughly in order; each step is checked by running a real program.
 6. Later: running make/gcc/cmake on the system itself.
 
 ## Licenses of what's used
+
+Kite's own code is under the [MIT license](../LICENSE). What it's built on has its own:
 
 - [Limine](https://codeberg.org/Limine/Limine) (BSD-2-Clause) is downloaded at build time. It starts the ISO on computers without UEFI, and its
   boot protocol is the one our own bootloader speaks.
