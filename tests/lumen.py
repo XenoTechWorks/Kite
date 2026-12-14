@@ -89,7 +89,7 @@ with Machine(desktop=True) as m:
 
     sock = m.run("ls /run/user/0/wayland-1 && echo there")
     check("Lumen's socket is there", sock is not None and "there" in sock, sock)
-    # (kpsh has no VAR=value prefix: export them.)
+    # (fresh has no VAR=value prefix: export them.)
     m.run("export WAYLAND_DISPLAY=wayland-1; export XDG_RUNTIME_DIR=/run/user/0")
     m.run("sysmon > /tmp/sysmon.log 2>&1 &")
     time.sleep(8)

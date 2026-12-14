@@ -50,7 +50,7 @@ find "$stage" -type f -exec chmod 644 {} +
 mkdir -p "$stage/usr"
 ln -s ../bin "$stage/usr/bin"
 ln -s ../sbin "$stage/usr/sbin"
-for program in init kpsh ls cat echo uname fileops kpfetch clock textclock widgets calc files edit textedit eyes gzip tar zip pkg users ping ifconfig host nc doom terminal vela install pictures software head tail printf; do
+for program in init fresh ls cat echo uname fileops glance clock textclock widgets calc files edit textedit eyes gzip tar zip pkg users ping ifconfig host nc doom terminal vela install pictures software head tail printf; do
     dest="$stage/bin/$program"
     [[ $program == init ]] && dest="$stage/sbin/init"
     "$zig" build-exe "$root/user/src/$program.zig" -target x86_64-linux-none -O ${ZIG_MODE:-ReleaseSmall} -fstrip \
@@ -62,7 +62,7 @@ for name in gunzip zcat; do ln -sf gzip "$stage/bin/$name"; done
 ln -sf zip "$stage/bin/unzip"
 for name in id whoami su login useradd passwd; do ln -sf users "$stage/bin/$name"; done
 chmod 600 "$stage/etc/shadow"
-ln -sf kpsh "$stage/bin/sh"
+ln -sf fresh "$stage/bin/sh"
 
 step "Linux test programs (built with gcc, copied in unchanged)"
 gcc -O2 -static -o "$stage/bin/hello-static" "$root/tests/hello.c"
@@ -283,7 +283,7 @@ Architecture: all
 Maintainer: Kite
 Description: a sample package, to try `pkg install` with
 CONTROL
-    printf '#!/bin/kpsh\necho "Hello from a package!"\n' > "$pkgdir/usr/bin/hello"
+    printf '#!/bin/fresh\necho "Hello from a package!"\n' > "$pkgdir/usr/bin/hello"
     echo "Installed by pkg(1)." > "$pkgdir/usr/share/doc/hello/README"
     chmod 755 "$pkgdir/usr/bin/hello"
     mkdir -p "$stage/usr/share/examples"

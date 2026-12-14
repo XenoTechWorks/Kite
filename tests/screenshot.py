@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Boots Kite, runs the given commands one after another, and saves the screen.
 
-    tests/screenshot.py kpfetch               -> out/screen.png
+    tests/screenshot.py glance               -> out/screen.png
     OUT=out/fetch.png tests/screenshot.py fastfetch
 """
 

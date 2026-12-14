@@ -49,7 +49,7 @@ about = "A lit, spinning cube in a window: a quick way to try the 3D graphics (v
 icon = "oxygen:applications-games"
 
 [cube.files]
-"usr/bin/cube" = """#!/bin/kpsh
+"usr/bin/cube" = """#!/bin/fresh
 # 3D Cube: Mesa's OpenGL demo. `vkcube` draws the same cube with Vulkan.
 exec /usr/bin/glcube "$@"
 """
@@ -66,8 +66,8 @@ about = "An FPS and performance overlay for games: Play shows it on the Vulkan c
 icon = "oxygen:applications-games"
 
 [mangohud.files]
-# Ubuntu's /usr/bin/mangohud is a /bin/sh script (if, [, backticks); this is the same for kpsh.
-"usr/bin/mangohud" = """#!/bin/kpsh
+# Ubuntu's /usr/bin/mangohud is a /bin/sh script (if, [, backticks); this is the same for fresh.
+"usr/bin/mangohud" = """#!/bin/fresh
 # MangoHud: run a program with the FPS and performance overlay.
 export MANGOHUD=1
 export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/mangohud/libMangoHud.so
@@ -134,8 +134,8 @@ about = "Go down the Dungeons of Doom and bring back the Amulet of Yendor."
 icon = "usr/share/icons/hicolor/48x48/apps/nethack.png"
 
 [nethack.files]
-# Debian's /usr/games/nethack is a /bin/sh script picked by update-alternatives; this is it for kpsh.
-"usr/games/nethack" = """#!/bin/kpsh
+# Debian's /usr/games/nethack is a /bin/sh script picked by update-alternatives; this is it for fresh.
+"usr/games/nethack" = """#!/bin/fresh
 export HACKDIR=/usr/lib/games/nethack
 export NETHACKOPTIONS=/etc/nethack/nethackrc.console
 cd /usr/lib/games/nethack
@@ -221,7 +221,7 @@ about = "A small graphical web browser with HTML, CSS, images, HTTPS, and an SDL
 icon = "oxygen:text-html"
 
 [netsurf.files]
-"usr/bin/netsurf" = """#!/bin/kpsh
+"usr/bin/netsurf" = """#!/bin/fresh
 # NetSurf's framebuffer front end supplies its own toolbar and widgets.  The SDL surface puts the
 # framebuffer in a normal Kite window through our SDL compatibility libraries.
 mkdir -p $HOME/.netsurf
@@ -263,9 +263,9 @@ about = "Light cycles in 3D, as in Tron: make the others crash into your wall."
 icon = "usr/share/icons/hicolor/48x48/apps/armagetronad.png"
 
 [armagetronad.files]
-# Debian's launcher is a /bin/sh script (if, set -e); this is the same for kpsh. (Its other branch
+# Debian's launcher is a /bin/sh script (if, set -e); this is the same for fresh. (Its other branch
 # only upgrades a config from before 2004.)
-"usr/games/armagetronad" = """#!/bin/kpsh
+"usr/games/armagetronad" = """#!/bin/fresh
 mkdir -p $HOME/.armagetronad/var
 exec /usr/games/armagetronad.real --datadir /usr/share/games/armagetronad --configdir /etc/armagetronad --userconfigdir $HOME/.armagetronad --vardir $HOME/.armagetronad/var "$@"
 """

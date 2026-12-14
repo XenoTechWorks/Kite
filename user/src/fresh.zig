@@ -1,10 +1,11 @@
-//! kpsh: the Kite shell (a working name).
+//! fresh: Kite's shell. The name is short for "freestanding shell": it runs straight on the
+//! kernel, without a C library. (Until December 2026 it was called kpsh.)
 //!
 //! A shell in the Linux/POSIX shape: read a line, split it into words, run builtins itself, and run
 //! everything else as a separate program with fork + execve + wait4. Supports pipes (|), redirection
 //! (> >> < 2> 2>&1), lists (; && ||), background jobs (&), quotes, backslash escapes, $VAR / $? / ~
-//! expansion and scripts with arguments, $1 $# $* "$@" (`kpsh file`, `kpsh -c "command"`, or a
-//! file starting with #!/bin/kpsh).
+//! expansion and scripts with arguments, $1 $# $* "$@" (`fresh file`, `fresh -c "command"`, or a
+//! file starting with #!/bin/fresh).
 
 const std = @import("std");
 const lineedit = @import("lib/lineedit.zig");
@@ -106,7 +107,7 @@ fn isNameChar(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_';
 }
 
-/// A script's name and arguments ($0, $1...): `kpsh script a b`, or `kpsh -c command name a b`.
+/// A script's name and arguments ($0, $1...): `fresh script a b`, or `fresh -c command name a b`.
 var positional: []const [*:0]const u8 = &.{};
 
 /// Expands $NAME, ${NAME}, $?, $0-$9, $# or $* starting at line[i] (just after the $). Returns the
@@ -318,7 +319,7 @@ fn parsePipeline(from: usize, to: usize, commands: []Command) ?usize {
         switch (t.kind) {
             .word => {
                 if (cmd.argc == 63) {
-                    rt.err.write("kpsh: too many arguments\n");
+                    rt.err.write("fresh: too many arguments\n");
                     return null;
                 }
                 cmd.argv[cmd.argc] = t.text.ptr;
@@ -326,7 +327,7 @@ fn parsePipeline(from: usize, to: usize, commands: []Command) ?usize {
             },
             .pipe => {
                 if (cmd.argc == 0 or n == commands.len) {
-                    rt.err.write("kpsh: syntax error near '|'\n");
+                    rt.err.write("fresh: syntax error near '|'\n");
                     return null;
                 }
                 n += 1;
@@ -334,7 +335,7 @@ fn parsePipeline(from: usize, to: usize, commands: []Command) ?usize {
             },
             .out, .append, .in, .err_out => {
                 if (i + 1 >= to or tokens[i + 1].kind != .word or cmd.redirect_count == 8) {
-                    rt.err.write("kpsh: syntax error: redirection needs a file name\n");
+                    rt.err.write("fresh: syntax error: redirection needs a file name\n");
                     return null;
                 }
                 cmd.redirects[cmd.redirect_count] = .{ .kind = t.kind, .target = tokens[i + 1].text };
@@ -350,7 +351,7 @@ fn parsePipeline(from: usize, to: usize, commands: []Command) ?usize {
     }
     for (commands[0..n]) |*cmd| cmd.argv[cmd.argc] = null;
     if (commands[n - 1].argc == 0 and (n > 1 or commands[0].redirect_count > 0)) {
-        rt.err.write("kpsh: syntax error: missing command\n");
+        rt.err.write("fresh: syntax error: missing command\n");
         return null;
     }
     return n;
@@ -378,7 +379,7 @@ fn applyRedirects(cmd: *const Command) bool {
                 sys.close(@intCast(fd));
             },
             .err => |e| {
-                rt.complain("kpsh", r.target, e);
+                rt.complain("fresh", r.target, e);
                 return false;
             },
         }
@@ -414,7 +415,7 @@ fn runInChild(cmd: *const Command, background: bool, pgid: usize) noreturn {
     // Its own process group, so Ctrl+C and Ctrl+Z reach the job and not the shell. A job in front
     // takes the terminal itself too: the shell does the same, but the child may run first, and
     // reading the terminal before it has it would stop it (SIGTTIN). Only with job control: in
-    // a script or `kpsh -c` it stays in the shell's group, which has the terminal (if anyone).
+    // a script or `fresh -c` it stays in the shell's group, which has the terminal (if anyone).
     if (job_control) {
         _ = sys.syscall2(sys.nr.setpgid, 0, pgid);
         if (!background) giveTerminal(if (pgid == 0) sys.syscall0(sys.nr.getpid) else pgid);
@@ -440,12 +441,12 @@ fn runInChild(cmd: *const Command, background: bool, pgid: usize) noreturn {
     const name = cmd.arg(0).?;
     var path_buf: [512]u8 = undefined;
     const path = findProgram(name, &path_buf) orelse {
-        rt.err.print("kpsh: {s}: command not found\n", .{name});
+        rt.err.print("fresh: {s}: command not found\n", .{name});
         rt.err.flush();
         sys.exit(127);
     };
     const r = sys.check(sys.syscall3(sys.nr.execve, @intFromPtr(path), @intFromPtr(&cmd.argv), @intFromPtr(envp())));
-    rt.complain("kpsh", name, r.err);
+    rt.complain("fresh", name, r.err);
     rt.err.flush();
     sys.exit(if (r.err == sys.ENOENT) 127 else 126);
 }
@@ -624,7 +625,7 @@ fn pickJob(cmd: *const Command) ?*Job {
     if (cmd.arg(1)) |spec| {
         const digits = if (spec.len > 0 and spec[0] == '%') spec[1..] else spec;
         const number = std.fmt.parseInt(usize, digits, 10) catch {
-            rt.err.print("kpsh: {s}: no such job\n", .{spec});
+            rt.err.print("fresh: {s}: no such job\n", .{spec});
             return null;
         };
         for (&jobs) |*slot| {
@@ -632,7 +633,7 @@ fn pickJob(cmd: *const Command) ?*Job {
                 if (j.number == number) return j;
             }
         }
-        rt.err.print("kpsh: {s}: no such job\n", .{spec});
+        rt.err.print("fresh: {s}: no such job\n", .{spec});
         return null;
     }
     var newest: ?*Job = null;
@@ -641,7 +642,7 @@ fn pickJob(cmd: *const Command) ?*Job {
             if (newest == null or j.number > newest.?.number) newest = j;
         }
     }
-    if (newest == null) rt.err.write("kpsh: no current job\n");
+    if (newest == null) rt.err.write("fresh: no current job\n");
     return newest;
 }
 
@@ -700,7 +701,7 @@ fn killCommand(cmd: *const Command) u8 {
     var i: usize = 1;
     if (cmd.arg(1)) |a| if (a.len > 1 and a[0] == '-') {
         sig = signalNumber(a[1..]) orelse {
-            rt.err.print("kpsh: kill: {s}: no such signal\n", .{a[1..]});
+            rt.err.print("fresh: kill: {s}: no such signal\n", .{a[1..]});
             return 1;
         };
         i = 2;
@@ -719,11 +720,11 @@ fn killCommand(cmd: *const Command) u8 {
                 if (slot.*) |*j| if (j.number == number)
                     break :blk if (job_control) -@as(isize, @intCast(j.pgid)) else @as(isize, @intCast(j.last));
             }
-            rt.err.print("kpsh: kill: {s}: no such job\n", .{target});
+            rt.err.print("fresh: kill: {s}: no such job\n", .{target});
             status = 1;
             continue;
         } else std.fmt.parseInt(isize, target, 10) catch {
-            rt.err.print("kpsh: kill: {s}: not a process id or %job\n", .{target});
+            rt.err.print("fresh: kill: {s}: not a process id or %job\n", .{target});
             status = 1;
             continue;
         };
@@ -769,7 +770,7 @@ fn runPipeline(commands: []Command, in_background: bool, label: []const u8) u8 {
         if (!is_last) _ = sys.syscall2(293, @intFromPtr(&fds), sys.O_CLOEXEC); // pipe2
         const pid = sys.syscall0(sys.nr.fork);
         if (sys.Result.of(pid) == .err) {
-            rt.err.write("kpsh: fork failed\n");
+            rt.err.write("fresh: fork failed\n");
             return 1;
         }
         if (pid == 0) {
@@ -803,7 +804,7 @@ fn runPipeline(commands: []Command, in_background: bool, label: []const u8) u8 {
 // ── Builtins ────────────────────────────────────────────────────────────────────────────────────
 
 const help_text =
-    \\kpsh, the Kite shell. Builtins:
+    \\fresh, the Kite shell. Builtins:
     \\  cd [dir]          change directory (cd - goes back, cd alone goes home)
     \\  pwd               print the current directory
     \\  export NAME=value set an environment variable
@@ -831,13 +832,13 @@ fn builtin(cmd: *const Command) ?u8 {
         const program = cmd.arg(1) orelse return 0;
         var path_buf: [512]u8 = undefined;
         const path = findProgram(program, &path_buf) orelse {
-            rt.err.print("kpsh: exec: {s}: not found\n", .{program});
+            rt.err.print("fresh: exec: {s}: not found\n", .{program});
             return 127;
         };
         rt.out.flush();
         rt.err.flush();
         const r = sys.check(sys.syscall3(sys.nr.execve, @intFromPtr(path), @intFromPtr(&cmd.argv[1]), @intFromPtr(envp())));
-        rt.complain("kpsh: exec", program, r.err);
+        rt.complain("fresh: exec", program, r.err);
         return 126;
     }
     if (eql(u8, name, "jobs")) return listJobs();
@@ -955,8 +956,8 @@ fn runLine(line: []const u8) void {
 fn runPart(part: []const u8, commands: *[16]Command, background: bool) void {
     tokenize(part) catch |e| {
         rt.err.write(switch (e) {
-            error.Unclosed => "kpsh: syntax error: unclosed quote or ${\n",
-            error.TooLong => "kpsh: line too long\n",
+            error.Unclosed => "fresh: syntax error: unclosed quote or ${\n",
+            error.TooLong => "fresh: line too long\n",
         });
         last_status = 2;
         return;
@@ -1016,6 +1017,18 @@ fn runFile(fd: i32) void {
     }
 }
 
+/// What was typed when the shell was called kpsh becomes this one's history, once.
+fn keepOldHistory() void {
+    var old_buf: [600]u8 = undefined;
+    var new_buf: [600]u8 = undefined;
+    const home = getVar("HOME") orelse return;
+    const old = std.fmt.bufPrintSentinel(&old_buf, "{s}/.kpsh_history", .{home}, 0) catch return;
+    const new = std.fmt.bufPrintSentinel(&new_buf, "{s}/.fresh_history", .{home}, 0) catch return;
+    var st: sys.Stat = undefined;
+    if (sys.stat(new, &st) == .ok) return;
+    _ = sys.syscall2(sys.nr.rename, @intFromPtr(old.ptr), @intFromPtr(new.ptr));
+}
+
 pub fn main(args: rt.Args) u8 {
     var i: usize = 0;
     while (args.envp[i]) |entry| : (i += 1) {
@@ -1023,18 +1036,18 @@ pub fn main(args: rt.Args) u8 {
         if (std.mem.indexOfScalar(u8, s, '=')) |eq| setVar(s[0..eq], s[eq + 1 ..]);
     }
 
-    // kpsh -c "command"
+    // fresh -c "command"
     if (args.get(1)) |a| {
         if (eql(u8, a, "-c")) {
             const command = args.get(2) orelse {
-                rt.err.write("kpsh: -c needs a command\n");
+                rt.err.write("fresh: -c needs a command\n");
                 return 2;
             };
             if (args.argv.len > 3) positional = args.argv[3..];
             runLine(command);
             return last_status;
         }
-        // kpsh script.sh
+        // fresh script.sh
         var buf: [512]u8 = undefined;
         const path = rt.cstr(&buf, a) orelse return 2;
         switch (sys.open(path, sys.O_RDONLY, 0)) {
@@ -1044,7 +1057,7 @@ pub fn main(args: rt.Args) u8 {
                 return last_status;
             },
             .err => |e| {
-                rt.complain("kpsh", a, e);
+                rt.complain("fresh", a, e);
                 return 127;
             },
         }
@@ -1063,7 +1076,10 @@ pub fn main(args: rt.Args) u8 {
     }
     var buf: [512]u8 = undefined;
     setVar("PWD", cwd(&buf));
-    if (job_control) lineedit.init(getVar("HOME"), ".kpsh_history");
+    if (job_control) {
+        keepOldHistory();
+        lineedit.init(getVar("HOME"), ".fresh_history");
+    }
 
     while (true) {
         reapJobs();

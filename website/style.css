@@ -22,7 +22,7 @@ a:hover { color: #d0451b; }
   box-shadow: 0 0 0 4px #20242b;
 }
 
-/* Header: the console, with kpfetch's logo. */
+/* Header: the console, with glance's logo. */
 #top {
   display: flex;
   align-items: center;

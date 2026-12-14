@@ -1,5 +1,5 @@
-//! A line editor for kpsh at a terminal: the arrow keys move along the line and go back through
-//! what was typed before (kept in ~/.kpsh_history, so it's still there after a restart).
+//! A line editor for fresh at a terminal: the arrow keys move along the line and go back through
+//! what was typed before (kept in ~/.fresh_history, so it's still there after a restart).
 //!
 //!     Up, Down (Ctrl+P, Ctrl+N)       earlier and later lines
 //!     Left, Right (Ctrl+B, Ctrl+F)    along the line; with Ctrl, a word at a time

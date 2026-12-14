@@ -36,7 +36,7 @@ def shot(m, name):
 
 
 def stop_all(m):
-    """Ends every background job. kpsh frees a job's number only once it has noticed the job
+    """Ends every background job. fresh frees a job's number only once it has noticed the job
     end, so a lone "kill %1" can miss the one started next; and a 3D program left running holds
     hundreds of MB of llvmpipe memory the next one needs."""
     for _ in range(3):
@@ -156,7 +156,7 @@ with Machine(software=True) as m:
     check("Neverball starts and draws", colorful(rows, 0, 0, W, H) > 500, (colorful(rows, 0, 0, W, H), log))
     stop_all(m)
 
-    # The other two 3D games: Armagetron's launcher is our kpsh version of Debian's sh script, and
+    # The other two 3D games: Armagetron's launcher is our fresh version of Debian's sh script, and
     # FooBillard++ needs the DejaVu fonts its data links to.
     out = m.run("pkg get armagetronad foobillardplus", timeout=1800)
     check("Armagetron and FooBillard++ install", out is not None and "Installed foobillardplus" in out, out)

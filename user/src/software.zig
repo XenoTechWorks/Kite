@@ -292,8 +292,8 @@ fn play(i: usize) void {
         var home: [300]u8 = undefined;
         _ = sys.syscall1(sys.nr.chdir, @intFromPtr(rt.cstr(&home, rt.getenv("HOME") orelse "/root")));
         const in_terminal = [_:null]?[*:0]const u8{ "terminal", "-e", run, null };
-        const by_shell = [_:null]?[*:0]const u8{ "kpsh", "-c", run, null };
-        const path: [*:0]const u8 = if (p.terminal) "/bin/terminal" else "/bin/kpsh";
+        const by_shell = [_:null]?[*:0]const u8{ "fresh", "-c", run, null };
+        const path: [*:0]const u8 = if (p.terminal) "/bin/terminal" else "/bin/fresh";
         const argv: [*:null]const ?[*:0]const u8 = if (p.terminal) &in_terminal else &by_shell;
         _ = sys.syscall3(sys.nr.execve, @intFromPtr(path), @intFromPtr(argv), @intFromPtr(rt.environ));
         sys.exit(127);

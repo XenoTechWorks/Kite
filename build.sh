@@ -50,7 +50,7 @@ find "$stage" -type f -exec chmod 644 {} +
 mkdir -p "$stage/usr"
 ln -s ../bin "$stage/usr/bin"
 ln -s ../sbin "$stage/usr/sbin"
-for program in init kpsh ls cat echo uname fileops kpfetch clock textclock widgets calc files edit textedit eyes gzip tar zip pkg users ping ifconfig host nc doom terminal greeter lumen power install pictures software sysmon settings desktop-settings play head tail printf; do
+for program in init fresh ls cat echo uname fileops glance clock textclock widgets calc files edit textedit eyes gzip tar zip pkg users ping ifconfig host nc doom terminal greeter lumen power install pictures software sysmon settings desktop-settings play head tail printf; do
     dest="$stage/bin/$program"
     [[ $program == init ]] && dest="$stage/sbin/init"
     "$zig" build-exe "$root/user/src/$program.zig" -target x86_64-linux-none -O ${ZIG_MODE:-ReleaseSmall} -fstrip \
@@ -63,7 +63,8 @@ ln -sf zip "$stage/bin/unzip"
 for name in id whoami su login useradd passwd; do ln -sf users "$stage/bin/$name"; done
 for name in reboot poweroff shutdown; do ln -sf power "$stage/bin/$name"; done
 chmod 600 "$stage/etc/shadow"
-ln -sf kpsh "$stage/bin/sh"
+ln -sf fresh "$stage/bin/sh"
+ln -sf fresh "$stage/bin/kpsh"  # its name until December 2026: scripts of games already on people's disks start with it
 
 step "Go programs (the panel, Polaris, claude-chat, sketch)"
 if command -v go >/dev/null; then
@@ -145,13 +146,13 @@ else
     echo "    no mingw-w64 here: skipping the Windows test programs"
 fi
 
-# Real Windows programs downloaded as they are (see README: "Real Windows programs").
+# Real Windows programs downloaded as they are (see docs/details.md: "Real Windows programs").
 winapps="${WINAPPS:-$HOME/src/winapps}"
 for app in busybox64.exe 7za.exe; do
     [[ -f "$winapps/$app" ]] && install -m 755 "$winapps/$app" "$stage/bin/$app"
 done
 
-# Unmodified Linux programs built from their own sources (see README: "Real Linux programs").
+# Unmodified Linux programs built from their own sources (see docs/details.md: "Real Linux programs").
 # git straight from Ubuntu, with the template files `git init` copies.
 step "git (/usr/bin/git)"
 add_host_program /usr/bin/git
@@ -343,7 +344,7 @@ Architecture: all
 Maintainer: Kite
 Description: a sample package, to try `pkg install` with
 CONTROL
-    printf '#!/bin/kpsh\necho "Hello from a package!"\n' > "$pkgdir/usr/bin/hello"
+    printf '#!/bin/fresh\necho "Hello from a package!"\n' > "$pkgdir/usr/bin/hello"
     echo "Installed by pkg(1)." > "$pkgdir/usr/share/doc/hello/README"
     chmod 755 "$pkgdir/usr/bin/hello"
     mkdir -p "$stage/usr/share/examples"

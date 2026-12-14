@@ -1,0 +1,804 @@
+# Kite in detail
+
+How each part of Kite works, what it can do, and how it's tested. For what Kite is and how to start
+it, see the [README](../README.md).
+
+## What works today
+
+- Boots on a 64-bit PC: with its own bootloader under UEFI, with Limine without (tested in QEMU).
+- A login screen, a desktop that runs as whoever logged in, and locking, logging out, restarting and
+  switching off from its menu.
+- Processes and threads: `fork`, `clone` (threads share memory, files and signal handlers, as on
+  Linux), `execve`, `wait4`, `exit`/`exit_group`, futexes, and a scheduler with time slices.
+- Signals the Linux way: handlers run on Linux's `rt_sigframe` and return through `rt_sigreturn`,
+  with masks, pending signals, `SA_RESTART`, `SIGCHLD`, and faults (`SIGSEGV` ...) a program can catch.
+- Memory: each program gets its own address space, plus `brk`, `mmap`, `munmap`, `mprotect` and a
+  stack that grows on demand.
+- Programs: static Linux binaries, static-PIE, and **dynamically linked** ones through their own
+  `ld-linux-x86-64.so.2` and `libc.so.6`. `#!` scripts too.
+- Files: a VFS layer like Linux's, with an in-memory file system (like tmpfs) filled from a
+  Linux-style initramfs (`cpio`), **ext2 on a virtio disk** (read and write, mounted at `/root`, so
+  your home folder survives reboots), `/dev/null`, `/dev/zero`, `/dev/urandom`, `/dev/tty` and pipes.
+  The disk is made by the real `mkfs.ext2`, and Linux's `e2fsck` checks it stays consistent.
+- Terminals: Linux's line discipline (editing, echo, Ctrl+C/D/U/W, raw mode via `termios`) on the
+  screen and on the serial port, and pseudo-terminals for programs that run others (see The
+  command line). The screen understands the usual escape codes, 16 colors and line drawing.
+- What event loops and servers are built on: `epoll` (level- and edge-triggered, one-shot),
+  `eventfd`, `signalfd`, `timerfd`, `pidfd` (with `waitid`), Unix sockets (see Networking), timers
+  that really go off (`alarm`, `setitimer`, and the timeouts of `poll`, `ppoll` and `epoll_wait`,
+  which also take a signal mask to wait with), `sigwaitinfo`, `flock`, and `inotify` (watching
+  files and folders: made, changed, closed, renamed, removed).
+  Signals carry who sent them and why (a child's exit status for `SIGCHLD`). Python's `asyncio`
+  runs on them.
+- `ptrace`, so one program can watch and steer another: Ubuntu's own `strace` runs (`strace -f`
+  follows a whole pipeline), stopping at each system call, signal, exec and fork; and Ubuntu's
+  `gdb`, with breakpoints, single steps, backtraces and attaching to running programs (it has
+  Python inside, so it's in the image only with `WITH_GDB=1 ./build.sh`).
+- About 150 Linux system calls (see `kernel/src/sys/mod.rs`). Missing ones return `ENOSYS` and are
+  logged once on the serial port, which shows what a new program needs next.
+
+- `/proc` (meminfo, cpuinfo, uptime, stat, mounts, and each process's stat, status, cmdline, exe, fd)
+  and the parts of `/sys` programs read today, including the machine's real identity from SMBIOS.
+- The screen uses the Spleen 8x16 font with UTF-8, 160x50 characters at 1280x800.
+
+The proof: `hello-static` and `hello-dynamic` are ordinary C programs built by gcc against glibc and
+copied in unchanged, and they run. So do **fastfetch** (built from its own unchanged source) and
+**git** (Ubuntu's own `/usr/bin/git`): init, add, commit, branches, merges, diff, stash, log --graph.
+`signal-test`, `thread-test`, `events-test` and `trace-test` check signals (and job control),
+glibc pthreads, epoll, eventfd, Unix sockets and timers, and ptrace, against the same results as
+on Linux.
+
+## Real Linux programs
+
+Programs built on the build machine can be copied in unchanged; `build.sh` brings their shared
+libraries along (`add_host_program`). fastfetch is picked up automatically when it's built here:
+
+```sh
+sudo apt install cmake make gcc g++
+git clone --depth=1 --branch=2.69.0 https://github.com/fastfetch-cli/fastfetch.git ~/src/fastfetch
+cmake -S ~/src/fastfetch -B ~/src/fastfetch/build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF
+cmake --build ~/src/fastfetch/build -j8
+./build.sh
+```
+
+## Windows programs
+
+`hello.exe`, `winapi.exe`, `files.exe` and `threads.exe` are real Windows programs, built with
+mingw-w64 (the GCC Windows toolchain), and they run when you type their names. They cover the C
+runtime, files and directories (`CreateFile`, `FindFirstFile`, ...), threads (`CreateThread`,
+events, mutexes, critical sections, waiting) and thread-local storage. Each is built twice: against
+`msvcrt.dll` and against the UCRT (`ucrtbase.dll` and its `api-ms-win-crt-*` names), the runtime
+Visual Studio programs use; both run. `dlltest.exe` uses its own DLL (`mathlib.dll`), both linked at build
+time and through `LoadLibrary`/`GetProcAddress`. `cpp.exe` is C++ (iostream, containers, exceptions thrown
+through several functions with destructors running), and `cpp-dll.exe` is the same program using
+mingw's own `libstdc++-6.dll` and `libgcc_s_seh-1.dll`. The Windows layer (`windows/`, C++) works like
+Windows' own loader plus our own versions of the system DLLs, the same idea as Wine:
+
+- the kernel sees a file starting with `MZ` and runs it through `/bin/winload`, the way it runs a
+  `#!` script through its interpreter;
+- `winload` maps the `.exe` and the DLLs it uses (found next to it, as on Windows), applies
+  relocations, links imports to the program's own DLLs or to our built-in `kernel32.dll`,
+  `msvcrt.dll` and `ucrtbase.dll` (written in C++ with the Microsoft calling convention), sets up
+  thread-local storage per image, the TEB and PEB (through the `gs` register, as on Windows), runs
+  each DLL's `DllMain`, and jumps to the entry point;
+- exceptions work the Windows x64 way (`seh.cpp`): `RaiseException` walks the stack with each
+  function's unwind tables (`.pdata`/`.xdata`) calling exception handlers, and `RtlUnwindEx` unwinds
+  to the catching frame. C++ `throw` and C `__try`/`__except` are built on it.
+  `WINLOAD_SEH_DEBUG=1` prints every frame the walks visit;
+- a function a program needs but we don't have yet stops it with a message naming the function.
+
+`winload` is an ordinary Linux program, so it runs on Linux (WSL) too: handy for testing.
+
+### Real Windows programs
+
+[BusyBox for Windows](https://frippery.org/busybox/) (`busybox64.exe`, downloaded unchanged) runs
+here: its shell with pipelines, loops and `$(...)`, and its tools (`ls`, `grep`, `sed`, `awk`,
+`find`, `md5sum`, ...). Put it in `~/src/winapps/` (or set `WINAPPS`) and `build.sh` copies it into
+`/bin`. It needed child processes (`CreateProcess`, `_spawnve`, pipes, a `.exe` started from
+a `.exe` goes back through `winload`), file mappings, console modes and colors, and many smaller
+`kernel32`/`msvcrt`/`advapi32` functions. System DLLs we don't write ourselves (`user32`, `shell32`,
+...) load as empty ones, so a program only stops if it actually calls something missing.
+
+Tools for this: `tools/winimports.sh program.exe` lists what a program imports, and
+`WINLOAD_TRACE=1` prints every call it makes into our DLLs.
+
+## Editing text
+
+`edit FILE` is a text editor for the terminal, in the spirit of nano: arrows, Home/End and Page
+Up/Down move, Ctrl+S saves, Ctrl+Q quits (twice with unsaved changes), Ctrl+F finds, Ctrl+G goes to
+a line, Ctrl+Z undoes (a typed word at a time), Ctrl+K cuts a line, Ctrl+C copies one and Ctrl+U
+pastes. `textedit` is the same editor in a window, with selection by dragging or shift and the
+arrows, double-click to pick a word, and Ctrl+C/X/V/Z/A.
+
+Both keep the text in `user/src/lib/textbuf.zig`, and both share one clipboard: `/dev/clipboard`.
+Anything can use it, so text moves between the terminal, the windows and the shell:
+
+```sh
+echo -n hello > /dev/clipboard   # then Ctrl+U in edit, or Ctrl+V in textedit
+cat /dev/clipboard               # what a window copied
+```
+
+## Networking
+
+There's a network card and a stack: Ethernet, ARP, IPv4, ICMP, UDP and TCP.
+
+```sh
+ifconfig                       # the card, its address, the gateway
+ping -c 3 10.0.2.2             # ARP for the gateway, then echo requests
+host example.com               # a DNS lookup: a UDP datagram out, one back
+curl https://example.com       # Ubuntu's own curl: DNS, TCP, then TLS
+nc example.com 80              # a raw TCP connection; nc -l PORT waits for one
+```
+
+`run.sh` gives QEMU a virtio network card on its user-mode network, which puts the machine at
+10.0.2.15 behind a gateway at 10.0.2.2 and a name server at 10.0.2.3 — the defaults the stack
+starts with, since there's no DHCP yet. `ifconfig ADDRESS NETMASK GATEWAY DNS` changes them.
+
+For programs it's the Linux socket calls: `socket`, `bind`, `listen`, `accept`, `connect`,
+`send`/`recv` in all their forms (`sendto`, `recvmsg`, `sendmmsg`...), `shutdown`, `getsockopt`
+(with `SO_ERROR` for a connect that didn't wait), non-blocking sockets and `poll`. That's enough
+for software written for Linux to just work: `curl` is Ubuntu's own binary, and glibc's own
+resolver finds names through `/etc/resolv.conf`. A `SOCK_DGRAM` socket on `IPPROTO_ICMP` is how
+`ping` works without being root, as on Linux. `user/src/lib/net.zig` wraps it all for our tools.
+
+- `kernel/src/drivers/virtio_net.rs` is the card: one queue of buffers for it to fill, one of
+  frames to send, collected on each timer tick.
+- `kernel/src/net/` is the stack. ARP learns addresses and holds a packet back until it knows
+  where to send it; IP, ICMP and UDP are each about a screenful.
+- `kernel/src/net/tcp.rs` is TCP: the handshake both ways, a send buffer resent from the oldest
+  unacknowledged byte when the timer runs out (waiting twice as long each time), the other
+  side's window, a clean close (and TIME-WAIT), and resets. It keeps things simple where that's
+  safe: a segment that arrives out of order is dropped for the sender to resend, and there's no
+  congestion control beyond the window.
+
+Not there yet: IPv6, DHCP, and a loopback (`127.0.0.1`). Pinging something beyond the gateway
+fails, but that's QEMU's user-mode network not passing ICMP on, not the stack.
+
+### Unix sockets
+
+Programs on the same machine talk through Unix sockets: `socketpair` for two already connected,
+or a server that binds a name and clients that connect to it. A name is a socket file (`bind`
+makes one; `ls -l` shows it with an `s`), or an "abstract" name that lives only in the kernel.
+Streams and datagrams both work, and `SO_PEERCRED` tells a server which process and user is on
+the other end. `kernel/src/net/unix.rs` is all of it: a stream connection is two pipes, one each
+way, so end-of-file and `EPIPE` behave exactly as they do for pipes. Open files can be passed
+along (`SCM_RIGHTS`), on a stream tied to the bytes they were sent with, as Linux does: that's
+how a tmux client hands the server its terminal.
+
+### SSH
+
+Ubuntu's own OpenSSH client is in the image: `ssh`, `scp`, `ssh-keygen`, `ssh-agent` and
+`ssh-add`.
+
+```sh
+ssh-keygen -t ed25519            # a key pair in ~/.ssh (on the disk, so it stays)
+ssh you@10.0.2.2                 # log in to the machine QEMU runs on (if it runs an SSH server)
+scp notes.txt you@10.0.2.2:      # copy a file there
+ssh-agent -a /tmp/agent.sock     # keep keys unlocked; it listens on a Unix socket
+export SSH_AUTH_SOCK=/tmp/agent.sock
+ssh-add                          # hand it your key
+```
+
+`tests/ssh.py` runs an SSH server on the build machine (Ubuntu's `sshd`, as you, on a spare port)
+and does all of the above against it, an interactive login included. `/usr/bin` is the same
+folder as `/bin`, as on today's Linux distributions, since `scp` starts `/usr/bin/ssh` by that
+name.
+
+Ubuntu's SSH server runs inside too, so you can log in to Kite from outside. Its
+unprivileged half is shut away in `/run/sshd` with `chroot`, which works as on Linux (`jail-test`).
+
+```sh
+ssh-keygen -A            # this machine's host keys (once a boot)
+/usr/sbin/sshd           # listens on port 22; run.sh can forward one to it with hostfwd
+```
+
+Log in with a key in `/root/.ssh/authorized_keys`: an interactive shell (on a pseudo-terminal),
+a command (`ssh root@... uname -a`), or `scp`.
+
+## Trying other programs
+
+Anything on the build machine can be brought along, unchanged, with the libraries it needs:
+
+```sh
+EXTRA_PROGRAMS="jq bc sed grep dash less nano make" ./build.sh
+```
+
+These all run as they are, which is the point of the whole exercise:
+
+| | |
+|---|---|
+| `jq`, `bc`, `sed`, `grep` | work on the system's own files |
+| `dash` | another shell, loops and all |
+| `less`, `nano` | full-screen terminal programs |
+| `make` | reads a Makefile and runs the recipes |
+| `git`, `fastfetch` | already in the image |
+| `busybox64.exe` | a Windows program, through the Windows layer |
+
+Two things to know. Everything in the image is unpacked into the kernel heap at boot, so the
+image has to fit in it (`HEAP_SIZE` in `kernel/src/mm/mod.rs`, 256 MiB). And a program that
+carries a tree of its own files alongside the binary — Python and its standard library, say —
+needs that tree copied in too, which `EXTRA_PROGRAMS` doesn't do yet.
+
+## Archives and packages
+
+`gzip` (with `gunzip` and `zcat`), `tar` and `zip` (with `unzip`) are our own, built on a DEFLATE
+of our own in `user/src/lib/deflate.zig`. They write the real formats and read other people's:
+`tests/archive.py` checks every one of them both ways round against BusyBox.
+
+```sh
+tar -czf etc.tar.gz /etc     # pack        tar -tzf etc.tar.gz   # look inside
+tar -xzf etc.tar.gz -C /tmp  # unpack      zip -r notes.zip notes/ ; unzip notes.zip
+```
+
+`pkg` installs things and remembers what each one left behind, so it can take it away again:
+
+```sh
+pkg info /usr/share/examples/hello_1.0_all.deb   # what's in it
+pkg install /usr/share/examples/hello_1.0_all.deb
+hello                                            # the program it brought
+pkg list ; pkg files hello ; pkg remove hello
+```
+
+- **`.deb`** — a Linux package: an `ar` archive of its control and data parts (gzip, xz or zstd),
+  unpacked onto the system.
+- **`.zip`** — a Windows program kept as it is. It goes into `/opt/NAME`, and each `.exe` gets its
+  plain name in `/bin`, so `winapi` runs `/opt/demo/winapi.exe` through the Windows layer.
+- **`.exe`** — one Windows program, into `/bin`.
+
+### Ubuntu's packages
+
+`pkg` also installs Ubuntu 24.04's own packages (main and universe, about 70,000), with what they
+need, downloaded from archive.ubuntu.com:
+
+```sh
+pkg update                    # get Ubuntu's lists (once, and now and then)
+pkg search doom               # find things
+pkg install chocolate-doom freedoom
+chocolate-doom                # it's in /usr/games, on the PATH
+pkg remove chocolate-doom
+```
+
+They're unpacked into Software's store on the disk (`/root/.local/software/NAME`), so they're
+still there after a restart, and linked into place. What the system has itself is never fetched:
+its C library, our SDL 2 (so SDL programs draw on `/dev/window` and play through `/dev/dsp`), and
+Debian's own tools; a package's libraries are linked into `/usr/lib` only when nothing of that
+name is there, so a system library always wins over an older one of Ubuntu's. Maintainer scripts
+don't run. (`lib/apt.zig`.)
+
+### Coding agents
+
+`agents install codex` and `agents install opencode` put OpenAI's Codex CLI and opencode, as their
+makers ship them for Linux, on the disk the same way (`go/cmd/agents`; they're over 200 MiB each,
+too big for the boot image). Codex needs `OPENAI_API_KEY`, opencode one of its providers' keys.
+`claude-chat` talks to Claude (see Lumen, below).
+
+## Accounts
+
+The computer starts at a login screen (`user/src/greeter.zig`). Out of the box there's only root,
+without a password, so Log In is all it takes; add people and passwords in Settings ("Add
+someone", "Your password"), or on the command line:
+
+```sh
+useradd jax        # make one (root only)
+passwd jax         # give them a password
+su jax             # become them
+whoami ; id        # who you are
+login              # ask for a name and password
+```
+
+An account without a password isn't offered at the login screen, except root's. Accounts, passwords
+and homes (`/home` is on the disk too) last over restarts: the system's files are unpacked afresh at
+each start, so a copy is kept in `/root/.accounts`.
+
+Somebody who logs in gets a desktop that runs as them, with a folder of its own in `/run/user`. The
+menu at the right of the panel has Lock (the login screen in front of everything until your password
+is given), Log Out (ends everything the session started), Restart and Shut Down. Once root has a
+password, the console and the serial port ask for one too; before that they're a root shell, as
+a thing you're building should have.
+
+Accounts live in `/etc/passwd` and their passwords, hashed, in `/etc/shadow`, which only root can
+read. The hashing is sha256crypt (`$5$...`), worked out byte for byte the same as glibc, so a line
+copied from a Linux machine works here and the other way round.
+
+The permissions are real, not for show. The kernel gives every process a user and group, checks
+mode bits when a file is opened, made, renamed or removed and for every folder on the way to it, keeps
+people from ending each other's programs, and honours the set-user-id bit: `su` is owned by
+root with that bit set, which is how it reads `/etc/shadow` when you can't. Try it:
+
+```sh
+su jax
+cat /etc/shadow    # Permission denied
+useradd bob        # useradd: only root can add users
+```
+
+## The command line
+
+The same layout as Linux:
+
+- `init` (pid 1) shows the welcome text, starts the shell, and starts a new one if it exits.
+- `fresh` is the shell (a **fre**estanding **sh**ell: it needs no C library): pipes, `> >> < 2> 2>&1`, `; && ||`, quotes, `$VAR`, `$?`, `~`,
+  `cd`/`pwd`/`export`/`unset`/`env`/`exit`/`help`, scripts and `fresh -c` (with arguments: `$1`,
+  `$#`, `$*`, `"$@"`), and job control: each command line is a job in its own process group,
+  Ctrl+Z stops the one in front, `jobs` lists them, `fg` and `bg` carry them on, `kill` signals
+  them (`kill %1`, `kill -KILL 42`), and `&` starts one in the background (which is stopped, as
+  on Linux, if it tries to read the terminal). Scripts and `fresh -c` don't do job control, as
+  other shells don't: what they run stays in their process group, with their terminal.
+- Commands are separate programs, like coreutils: `ls` (with `-l -a -1`, colors, columns), `cat`,
+  `echo`, `uname`, `mkdir -p`, `rm -r`, `touch`, `clear`.
+
+They're written in Zig as ordinary Linux programs with no libc (`user/src`), so they also run on real
+Linux. That keeps them honest: if one works on Linux but not here, the kernel is wrong.
+
+### Pseudo-terminals, script and tmux
+
+A pseudo-terminal is a terminal with a program on each side: opening `/dev/ptmx` makes one, the
+program holding it is the "outside" (like the screen and keyboard), and `/dev/pts/N` is the
+inside, where a shell runs with everything a terminal gives it: line editing, raw mode, Ctrl+C
+for its foreground, a window size (and `SIGWINCH` when it changes), and a hang-up when the
+outside goes. Each terminal has its own line discipline (`kernel/src/tty.rs`; the console is one
+of them, `kernel/src/pty.rs` makes the others), and each session its controlling terminal, which
+`/dev/tty` means.
+
+Ubuntu's own `script` and `tmux` run on them, unchanged:
+
+```sh
+script -c 'ls -l' session.txt   # run a command and keep a copy of everything it showed
+tmux                            # windows and panes inside the console; Ctrl+B d leaves it running
+tmux attach                     # ...and this comes back to it
+```
+
+`pty-test` checks the details against Linux, and `tests/terminals.py` drives `script` and `tmux`.
+
+## Apps in windows
+
+Programs can open windows that float over the console, in frames after Windows Vista's Aero (a
+glassy header with smooth titles, and minimize, maximize and a red close button), with a soft
+shadow. Titles use Inter, rendered ahead of time into `kernel/src/title-font.bin` by
+`user/src/mkatlas.zig` (with the toolkit's TrueType renderer), so the kernel draws them without a
+font renderer of its own. Without a desktop the command line stays the whole screen,
+and windows sit on top of it; `lumen` starts the desktop (see Lumen, below).
+
+```sh
+clock &            # the time, big
+calc &             # a calculator (click, or type: 7*6 Enter)
+files /etc &       # the file explorer (after Vista's Explorer)
+pictures a.jpg &   # a picture viewer (JPEG, PNG)
+textedit notes &   # a text editor
+eyes &             # two eyes that follow the mouse, after X11's xeyes
+widgets &          # a tour of the widgets
+textclock &        # a text app in a window
+```
+
+The shell keeps the keyboard. Drag a window by its header with the mouse, resize it by any edge or
+corner, scroll with the wheel. `run.sh` gives QEMU a virtio tablet, so the pointer
+sits exactly under your mouse; without one the PS/2 mouse works too (click into the QEMU window to
+use it, Ctrl+Alt+G lets go), but QEMU's idea of where it is can drift from yours. Click a window to give it the keyboard, or press F12 to move the keyboard between
+the console and the windows. × closes a window: its program reads end-of-file and exits.
+- The kernel composites them (`kernel/src/console.rs`): the console is a layer of pixels, each
+  window an image with its frame and shadow, blended together where something changed.
+
+For programs it's a file: opening `/dev/window` makes a window.
+
+- **Graphical**: the `WINDOW_PIXELS` ioctl makes the window a picture of a given size;
+  `WINDOW_BLIT` copies a rectangle of the program's pixels into it, and `WINDOW_TITLE` names it.
+  Reading returns 16-byte events: pointer motion, button presses and releases, the wheel, keys
+  (with codes for arrows and the like, and shift/ctrl), focus, the pointer leaving, and a new size
+  when the user resizes the window. Games also get every physical key going down and up, Shift
+  and Ctrl included, as its PC scancode.
+- **Text**: without that ioctl, what the program writes is drawn as a terminal (escape sequences
+  work); xterm's title (`ESC ] 2 ; title BEL`) and resize (`ESC [ 8 ; rows ; cols t`) sequences set
+  its title and size, and mouse clicks come back as xterm reports once turned on (`ESC [ ? 1000 h`).
+
+The graphical toolkit (`user/src/lib/gui.zig`, Zig, a working name) is our own, in the spirit of GTK:
+
+- `gui/font.zig` reads TrueType fonts and draws smooth (anti-aliased) text; apps use
+  [Inter](https://rsms.me/inter/) (SIL Open Font License), downloaded at build time;
+- `gui/canvas.zig` draws rounded rectangles, circles and text into a picture;
+- `gui/widgets.zig` has the widgets (labels, buttons, text entries, switches, checkboxes,
+  sliders, progress bars, lists, separators, and a text area for many lines) in vertical and
+  horizontal boxes that share out the room as the window is resized, with hover, press, keyboard
+  focus (Tab), selection and the clipboard, timers and a dark theme like GNOME's.
+  `widgets`, `clock`, `calc`, `files` and `textedit` are the examples. Monospaced text uses
+  [JetBrains Mono](https://www.jetbrains.com/lp/mono/) (SIL Open Font License).
+- `user/src/lib/ui.zig` is the smaller helper for text windows (`textclock`).
+
+## More than one CPU
+
+The kernel starts every CPU the bootloader finds (the boot protocol's MP request), and programs run on all of
+them at once: `tests/smp.py` runs four CPU-bound programs on 4 CPUs in about the time one takes
+alone. The kernel itself runs on one CPU at a time, under one "big kernel lock" (as Linux had at
+first): a CPU takes it coming into the kernel and lets go going back to a program or when it has
+nothing to do, so the kernel's code, written for one CPU, stays right. Each CPU has its own GDT,
+TSS and scheduler state (`arch/percpu.rs`, reached through GS with `swapgs`), and its local
+APIC's timer to take turns; device interrupts go to the first CPU. The threads of one program
+take turns on one CPU at a time for now, so no CPU ever has to tell another to forget a stale
+address translation. (`arch/smp.rs` has the details.)
+
+## Booting
+
+Each step of the boot says how it went, the way Linux distributions show it: `[  OK  ]` when it
+worked, `[ WARN ]` when the system carries on without it (no disk: /root lasts only until a
+reboot; no network card), `[FAILED]` when it didn't. The kernel reports memory, the screen, the
+clock, the machine (SMBIOS), the root file system, the disk, the network (card, address, gateway,
+DNS), mounting /root, the pointer and interrupts, then starting init as pid 1; init reports the
+shell and the desktop, with their pids.
+
+Then init starts the login screen. The boot menu's second entry, "command line only", puts
+`text` on the kernel command line (`/proc/cmdline`), and init leaves the console as it is; so does
+turning off "Start with the login screen" in Settings. The tests boot with `text` too:
+`tests/machine.py` adds it through QEMU's fw_cfg (`opt/kite/cmdline`), which the kernel
+reads on top of the bootloader's command line.
+
+`reboot` and `poweroff` (root's) do what the menus do: everything gets a moment to end, then the
+kernel restarts the machine or switches it off through ACPI (`kernel/src/arch/power.rs`).
+
+### The bootloader
+
+With UEFI firmware, Kite starts itself: `boot/` (Zig) is a UEFI program that shows the boot menu,
+reads the kernel and the boot archive, sets up page tables, wakes the other processors and hands
+over. The menu also has Firmware Settings and Shut Down; a key stops its countdown, and when
+something can't be started it says what. It finds its files on the FAT partition it came from (an
+installed system) or reads them from the ISO 9660 file system around it (a CD, or a USB stick the
+ISO was written to with `dd`). It draws the same picture as the kernel's boot splash, so one turns
+into the other; the kite in both is `kernel/src/kite.svg` (run `tools/mark.py` after changing it).
+
+It speaks the [Limine boot protocol](https://github.com/Limine-Bootloader/limine-protocol) (base
+revisions 5 and 6, x86-64) and reads `limine.conf`, so the kernel can't tell it from Limine, which
+still starts the ISO on computers without UEFI. It isn't signed: Secure Boot must be off.
+`./run.sh --uefi` starts the ISO with it, and `tests/bootloader.py` checks it.
+
+## Installing on a disk
+
+`install` puts Kite on a disk so it starts without the ISO (with UEFI firmware): in a
+window ("Install Kite" in the Apps menu), or `install --list` and `install /dev/vdb` on the command line. The disk
+gets a GPT partition table with an EFI system partition (FAT32: Kite's bootloader, its
+configuration, the kernel and the boot archive, copied from the running system's /boot) and an
+ext2 partition named "Kite home", which becomes /root. It won't touch the disk /root is
+on. The GPT, FAT32 and ext2 are written by our own code (`user/src/installer/`), and
+`tests/install.py` checks them with sgdisk, e2fsck and mtools, then boots the disk alone with
+OVMF.
+
+For that the kernel finds every virtio disk (`/dev/vda`, `/dev/vdb`..., read and written in whole
+sectors), mounts /root from a "Kite home" GPT partition when there is one (else a disk
+that's ext2 as a whole), and shows what the bootloader loaded as `/boot/kernel` and
+`/boot/initramfs.cpio`.
+
+## Lumen (Wayland)
+
+Lumen is Kite's desktop, a Wayland compositor (`user/src/lumen/`, Zig): it starts when you log in.
+Programs that speak Wayland connect to it and show their windows: our own,
+and Linux's (it runs GTK 4 apps unchanged, drawing in software with `GSK_RENDERER=cairo`). To the
+kernel it's one window under all others, with the *desktop* role (`WINDOW_ROLE`); it draws the
+others into it, and passes on the pointer and keyboard. (The login screen's window has the *lock*
+role, root's only: over everything, with the whole keyboard.) From the command line:
+
+```sh
+lumen               # Lumen and its panel; start apps from the Apps menu
+lumen sketch        # ...and the Go drawing app in it (click to draw; r g b w colors, c clears, q quits)
+```
+
+- It speaks the core protocol (compositor, subsurfaces, shared-memory buffers, output, seat with
+  pointer and keyboard), xdg-shell (windows and popup menus) and xdg-decoration: windows that ask
+  get Lumen's title bar, with minimize, maximize and close buttons; the others (GTK) draw their own. Drag a
+  title bar to move a window, its edges to resize it.
+- Keys: the kernel reports characters, so Lumen turns them back into keys of a US keyboard and
+  hands clients a US keymap.
+- The panel (`go/cmd/panel`, Go), which Lumen starts: a bar along the top with the Apps menu, a
+  button for each window (click to bring it forward, again to minimize it) and the clock. Lumen
+  speaks the two protocols wlroots desktops use for this, so other panels work too:
+  wlr-layer-shell (surfaces fixed to screen edges, which keep windows out of their strip) and
+  wlr-foreign-toplevel-management (the list of windows, to activate, minimize, maximize, close).
+- Our own apps run inside it: the toolkit (`lib/gui`) makes Wayland windows when
+  `$WAYLAND_DISPLAY` is set, which it is for everything Lumen and the panel start
+  (`lib/gui/wayland.zig`; `GUI_BACKEND=window` keeps `/dev/window`, `GUI_FONT` picks the font).
+  Files, Calculator, Text Editor, Software, Pictures and the rest get Lumen's title bar and a
+  button in the panel.
+- Terminal draws its own text inside Lumen (`terminal/view.zig`, with the terminal emulator in
+  `lib/vt.zig`: xterm's codes, 16/256/24-bit colors, the alternate screen for full-screen programs,
+  line drawing, scrollback with the wheel or Shift+Page Up/Down). Select text with the mouse to
+  copy it; Ctrl+Shift+C copies, Ctrl+Shift+V or the middle button pastes. It sets
+  `TERM=xterm-256color`. Outside Lumen it's still the kernel's text window.
+- Copy and paste: Lumen speaks Wayland's clipboard (wl_data_device) and keeps what's copied in the
+  kernel's `/dev/clipboard`, so Wayland apps (GTK too), our own apps and Terminal all share it,
+  inside Lumen and out.
+- The wallpaper is one of 15 photos, landscapes and night cities from Wikimedia Commons: pick one in
+  Desktop Settings, or "Next Wallpaper" in the Apps menu. They're JPEG files in
+  `/usr/share/backgrounds` (with small copies in `thumbs/`); any `.jpg` put there can be picked.
+  Our own decoder reads them, `user/src/lib/jpeg.zig` (baseline JPEG, any color sampling, restart
+  markers; not progressive); `jpegcheck` (built on the build machine only) compares its output
+  with another decoder's.
+- What you pick is kept in `~/.config/lumen.conf`, each person's own.
+- Games and apps installed with Software get columns of their own in the Apps menu.
+- Polaris (`go/cmd/polaris`, Go) is the web browser: an address bar (addresses, or searches that
+  go to DuckDuckGo Lite), back, forward, reload, and pages laid out from their HTML (headings,
+  paragraphs, lists, links, preformatted text, tables as rows, pictures that are pages of their
+  own), over QEMU's network with Go's own HTTP and TLS. No JavaScript or CSS: text-first sites
+  (Wikipedia, text.npr.org, lite.cnn.com, Hacker News) read best.
+- `claude-chat` (`go/cmd/claude-chat`, Go, the official Anthropic SDK) talks with Claude in the
+  terminal. Put an API key in
+  `/root/.config/anthropic/api-key` (or `$ANTHROPIC_API_KEY`). Replies stream in; `/reset`,
+  `/model`, `/effort`; Ctrl+C stops a reply. It uses Claude Opus 5.5 with the API's server-side
+  refusal fallback on.
+- System Monitor (`sysmon`): how busy the processors are and how much memory is used, and every
+  process with its share of a processor, from `/proc` (the kernel counts each CPU's ticks as busy
+  or idle, and each process's); select one to end or force-quit it. Settings (`settings`): about
+  this computer, the network's addresses (changed through the kernel), the computer's name, the
+  date and time, your password, new people, and whether the login screen starts. Desktop Settings (`desktop-settings`): the wallpaper
+  and accent color, light or dark title bars, a 12- or 24-hour clock, and the
+  volume. Lumen and the panel pick changes up within a second.
+- Polaris shows pictures in pages (PNG, JPEG, GIF, WebP, loaded after the text), forms (text
+  boxes, buttons and drop-downs, sent with GET or POST; Tab goes from box to box), and centered
+  text. It asks for sites' mobile pages, which read better without CSS.
+- Without `/dev/window` (on a Linux PC, say), or with `LUMEN_HEADLESS=1`, it draws into memory and
+  takes commands on its standard input (`motion X Y`, `press 1`, `release 1`, `key c`,
+  `shot file.ppm`, `quit`), which is how it's tested against real Linux clients.
+- `go/wayland` is a Wayland client in pure Go (no cgo, no libwayland): windows, layer surfaces,
+  the window list; `go/ui` draws text (golang.org/x/image, vendored) and icons. `build.sh` builds
+  the Go programs when Go is installed.
+
+## Sound
+
+`run.sh` gives QEMU a virtio sound card, played through PipeWire (`AUDIO=pa ./run.sh` for
+PulseAudio, `AUDIO=none` for a silent one). The kernel drives it (`drivers/virtio_snd.rs`) and
+offers OSS's `/dev/dsp` and `/dev/mixer`, the oldest and simplest Linux sound interface
+(`audio.rs`): programs say how their samples are (8- or 16-bit, mono or stereo, any rate) and
+the kernel resamples them to the card's 48 kHz stereo and applies the volume. Our SDL 2 plays
+through it, so Doom has sound.
+
+```sh
+play --tone 440 1000          # a second of A
+play song.wav                 # PCM WAV files
+play --volume 60              # the volume (also in Desktop Settings)
+```
+
+Recording isn't there yet.
+
+## Doom
+
+Chocolate Doom runs: Ubuntu's own `chocolate-doom`, unchanged, playing
+[Freedoom](https://freedoom.github.io/) (a free game for the Doom engine).
+
+```sh
+doom                    # Freedoom: Phase 1 in a window
+doom -timedemo demo1    # play the first demo as fast as it goes, and say how fast
+```
+
+Click the window to give it the keyboard (in the demo, the click also opens the menu); arrows walk
+and turn, Ctrl fires, Space opens doors, Esc is the menu. Saves and settings go in
+`~/.local/share/chocolate-doom`, on the disk. There is no sound yet (no sound card driver).
+
+It draws through SDL 2, the library most Linux games use. `sdl2/` holds a video driver for our
+windows (`SDL_kitevideo.c`: pixels go out with `WINDOW_BLIT`, events come back as SDL's mouse,
+keyboard and window events), and `sdl2/build.sh` builds SDL 2.30.0 with only that in it. The result
+answers to the same name and has the same functions as Ubuntu's `libSDL2-2.0.so.0`, so programs
+built for Ubuntu load it instead. `build.sh` adds Doom when the build machine has it:
+
+```sh
+sudo apt install chocolate-doom freedoom cmake make gcc
+./build.sh
+```
+
+## Software: games and apps
+
+Software (in the Apps menu, or `software &`) installs games and apps: pick one, press Install,
+and Play or Open starts it. Text-mode ones open in a Terminal window. What's installed shows up
+in the Apps menu too, and stays installed after a restart.
+
+| Games | |
+|---|---|
+| Neverball, Neverputt | tilt the floor to roll a ball through 3D mazes; miniature golf on its courses |
+| Armagetron Advanced | light cycles in 3D, as in *Tron*: make the others crash into your wall |
+| FooBillard++ | pool, carom and snooker in 3D, against a friend or the computer |
+| Crispy Doom | Doom in 3D at a higher resolution, playing Freedoom |
+| Freedoom: Phase 2 | 32 more levels, for Doom II's engine (`doom -iwad …/freedoom2.wad`) |
+| LBreakoutHD | bricks, paddle and ball, with bonuses and a hundred levels |
+| Kobo Deluxe | fly round space stations and blow them up from the inside |
+| NetHack | the Dungeons of Doom, in a terminal |
+| Bastet, nSnake, Moon Buggy, nInvaders, Greed | falling blocks, snake, a moon buggy, space invaders, a numbers maze |
+| BSD Games | Tetris, Robots, Worm, Backgammon, Trek and twenty more |
+
+and four apps: nano (a text editor), CMatrix, 3D Cube (the spinning-cube graphics demo, with
+`vkcube` for the Vulkan version), and MangoHud (an FPS and performance overlay for games). From
+the shell:
+
+```sh
+pkg available           # what there is
+pkg get neverball       # download and install it (and whatever it depends on)
+neverball               # (games go in /usr/games, which is on PATH)
+pkg remove neverball
+```
+
+They're Ubuntu 24.04's own packages, unchanged. `software/build.py` (run by `build.sh`) downloads
+the .debs named in `software/packages.toml` (never installing them on the build machine), keeps
+their files, adds the libraries their programs need that the system doesn't have, and writes one
+`.tar.gz` per game into `out/software` with an index and icons. `run.sh` serves that folder on
+port 8086, which QEMU's network shows the guest as `10.0.2.2:8086` (`server=URL` in
+`/root/.config/software.conf` points elsewhere).
+
+A package can `depend` on another (the 3D games all depend on `mesa`, below): `pkg get` installs
+whatever's missing first, and `pkg remove` refuses to take away one that something else still
+needs.
+
+An installed package is unpacked onto the disk, into `/root/.local/software/NAME`, and the paths it
+names become symlinks into it (`/usr/games/nethack`, its folder in `/usr/lib/games`, ...). The root
+file system is rebuilt from the boot archive every boot, so init links them in again then. A file
+two packages both have (ncurses, which neither the system nor most games bring) comes from
+whichever was installed first, and passes to the other when that one is removed.
+
+The SDL games draw through our SDL 2 (see Doom); there is no sound yet, so SDL's silent audio
+driver stands in and games that need audio to start still do. Steam doesn't run (it's 32-bit, and
+needs X11 underneath).
+
+### OpenGL and Vulkan
+
+The 3D games draw with real OpenGL and Vulkan — there's no GPU, so both are the processor doing
+the work, through Mesa: **llvmpipe** for OpenGL, **lavapipe** for Vulkan, both using LLVM to turn
+shaders into machine code at run time. They're in the `mesa` package (installed automatically by
+anything that needs it), along with `libGL.so.1` (so programs built for Ubuntu link straight to
+it) and two small demos:
+
+```sh
+pkg get mesa
+glcube    # a lit, spinning cube with OpenGL
+vkcube    # the same with Vulkan
+```
+
+It's also in Software as **3D Cube** (install it and press Play), which brings Mesa and runs
+`cube` (the same as `glcube`).
+
+**MangoHud** (in Software, or `pkg get mangohud`) draws the FPS, frame time and other performance
+numbers over a game. Its Vulkan layer is implicit and comes on with `MANGOHUD=1`; for OpenGL it
+preloads its library. In Software, Play runs `vkcube` with it; from the shell, `mangohud GAME`
+runs any game with the overlay:
+
+```sh
+pkg get mangohud
+mangohud vkcube
+```
+
+For Vulkan, the launcher turns off our always-on present layer and enables both layers itself,
+MangoHud first: layers are called in the order they're enabled, and MangoHud has to draw before
+the present layer copies the picture to the window.
+
+Our SDL video driver (`sdl2/SDL_kitevideo.c`) supplies both. For OpenGL, an `SDL_GLContext` is an
+OSMesa context bound to a buffer the size of the window, and swapping sends that buffer to the
+window like any other picture. Vulkan is trickier: lavapipe can draw, but it only *presents* to
+X11, Wayland or nowhere (a "headless" surface, which is what our driver asks for) — so a Vulkan
+layer, `VK_LAYER_KITE_present` (`software/mesa/present_layer.c`), sits in front of every Vulkan
+program, copies each presented picture out of its swapchain image, and sends that to the window
+instead.
+
+A window that asks to go fullscreen gets the biggest window there can be (there's no taking the
+screen from the desktop), which is also what the display reports its size as — so a program that
+sizes itself to the display fits in a window exactly.
+
+Games with real OpenGL needed two more kernel pieces: `memfd_create` and `MAP_SHARED` (lavapipe
+keeps buffers this way, mapped more than once, and a child can see a parent's write to one
+instantly — `fs/memfile.rs`, `mm/shared.rs`), and a fix to a bug the games found: a thread's own
+`PROT_NONE` reservation (glibc gives each one a guard region for its stack and arena before it
+asks for real memory) was getting mistaken for an unmapped stack page and silently "fixed" with a
+spare one, corrupting it. Reservations now carry their own mark in the page table
+(`mm/paging.rs`'s `RESERVED` bit) so the two are never confused (`tests/anonmem.c`).
+
+## Layout
+
+```
+boot/            the UEFI bootloader (Zig)
+kernel/          the kernel (Rust)
+  src/arch/        x86-64: GDT, interrupts, syscall entry, PIC/timer, serial
+  src/mm/          physical pages, page tables, kernel heap, safe access to user memory
+  src/fs/          the VFS, ext2, /proc, /sys, the initramfs reader, pipes
+  src/drivers/     PCI, virtio (the disk, the tablet for the pointer, the network card)
+  src/net/         Ethernet, ARP, IPv4, ICMP, UDP, TCP, sockets, and Unix sockets
+  src/proc/        processes, scheduler, fork/exec/wait, the ELF loader
+  src/sys/         the Linux system calls
+  src/tty.rs       terminal line discipline
+  src/term.rs      a terminal: character cells and escape sequences
+  src/console.rs   the screen: the console and windows over it, composited; the pointer
+  src/keyboard.rs, src/mouse.rs   PS/2 keyboard and mouse
+user/src/        init, the shell, the commands and apps (Zig); lib/gui is the toolkit,
+                 lumen.zig and lumen/ the desktop, greeter.zig the login screen
+windows/src/     the Windows layer: PE loader, kernel32, msvcrt (C++)
+sdl2/            SDL 2's video driver for our windows, and the script that builds SDL with it
+rootfs/          files copied into the root file system (/etc ...)
+disk/            what a new disk starts with (out/disk.img is made from it once)
+tests/           test programs (C, and Windows ones in windows/) and the test scripts:
+                 smoke.py, persist.py, windows.py, edit.py, textedit.py, archive.py,
+                 pkg.py, accounts.py, net.py, tcp.py, ssh.py, terminals.py, gdb.py, doom.py,
+                 bootloader.py, login.py, lumen.py, boot.py, install.py, smp.py, files.py, session.sh; events.c is events-test, ptys.c pty-test, jail.c jail-test,
+                 trace.c trace-test
+```
+
+## Building and running
+
+In Linux (WSL Ubuntu 24.04 works):
+
+```sh
+# once: tools
+sudo apt install qemu-system-x86 ovmf xorriso cpio gcc g++ cmake golang gcc-mingw-w64-x86-64
+# (Arch: sudo pacman -S rustup go qemu-desktop edk2-ovmf libisoburn cpio gcc cmake mingw-w64-gcc gptfdisk mtools)
+# (mingw-w64 is only for the Windows test programs: without it they're left out)
+rustup toolchain install nightly --component rust-src --target x86_64-unknown-none
+# Zig 0.17 in ~/tools/zig-x86_64-linux-0.17.0 (or set ZIG=/path/to/zig)
+git clone --depth=1 --branch=v11.2.1-binary https://codeberg.org/Limine/Limine.git ~/tools/limine
+make -C ~/tools/limine
+
+./build.sh            # out/kite.iso
+./run.sh              # boot it in a QEMU window (serial log: out/serial.log)
+./run.sh --uefi       # the same through UEFI firmware and our own bootloader (needs OVMF: ovmf or edk2-ovmf)
+./run.sh --vscode     # screen in a browser tab (VSCodium: Simple Browser) through noVNC in out/novnc
+./run.sh --text       # no window, no desktop: use the shell right here, over the serial port
+./run.sh --installed disk.img   # boot a disk `install` set up (UEFI); CPUS=n picks how many CPUs (4)
+```
+
+If the desktop feels slow, check the `QEMU:` line it prints: it should say KVM, not TCG. `CPUS=2`
+often feels smoother than 4 (the kernel has one big lock), and on Wayland `DISPLAY_BACKEND=sdl`
+or `DISPLAY_BACKEND=gtk,gl=on` can help. In a tiling window manager, keep QEMU's window at
+1280x800 (floating) so the guest isn't scaled; `DISPLAY_BACKEND=gtk,zoom-to-fit=off` also stops
+QEMU from scaling it. `MEM=2G` gives Mesa and games more room.
+
+```sh
+python3 tests/smoke.py    # boot, run commands one after another, check the answers
+python3 tests/persist.py  # save files and a git repo, reboot, find them again
+python3 tests/windows.py  # open text and graphical windows, use them with the mouse
+python3 tests/edit.py     # type in the text editor, undo, cut and paste, save
+python3 tests/textedit.py # the same in a window, through the shared clipboard
+python3 tests/archive.py  # gzip, tar and zip, checked against BusyBox both ways
+python3 tests/pkg.py      # a real .deb, and a Windows program in a .zip, on and off again
+python3 tests/accounts.py # a user, a password, and what they're not allowed to do
+python3 tests/net.py      # the card, ping through ARP, and a DNS lookup
+python3 tests/tcp.py      # curl over TCP (a big file byte for byte), a server in the guest, HTTPS
+python3 tests/ssh.py      # ssh, scp and ssh-agent against an SSH server on this machine
+python3 tests/terminals.py # script and tmux, in pseudo-terminals, and job control
+python3 tests/gdb.py      # gdb: breakpoints, a step, attaching (in an image built WITH_GDB=1)
+python3 tests/doom.py     # Doom's demo, timed, then quitting it from its menu
+python3 tests/bootloader.py # our bootloader: from CD and USB, 1 to 8 CPUs, its menu, a missing file
+python3 tests/login.py    # the login screen: passwords, lock, log out, restart, shut down
+python3 tests/lumen.py    # the desktop: sound, the panel, apps opening in it
+python3 tests/boot.py     # the boot messages, the splash, the login screen, and turning that off
+python3 tests/install.py  # install onto a blank disk, check it from outside, boot it with UEFI
+python3 tests/files.py    # the file explorer: new folder, copy and paste, delete, details, pictures
+python3 tests/smp.py      # 4 CPUs: started, counted, and four programs at once in the time of one
+python3 tests/software.py # pkg get, run, still there after a restart, remove (serves out/software)
+python3 tests/software_app.py # Software: Install, Play, and the Apps menu's column for it
+```
+
+## Roadmap
+
+Roughly in order; each step is checked by running a real program.
+
+1. **More of Linux for real tools**: hardware watchpoints (debug registers), `/proc/<pid>/maps`.
+   More CPUs work under one kernel lock; next, finer locks so the kernel itself runs in parallel,
+   threads of one program on several CPUs (TLB shootdowns), and device interrupts through the
+   I/O APIC.
+2. **More disk**: Software's packages already live on the disk; next, the whole root file system
+   on ext2 instead of the boot archive, interrupt-driven I/O, and AHCI for real PCs. And sound.
+3. **Run the targets**: fastfetch and git run; next then coreutils as a compatibility test.
+4. **More Windows**: BusyBox for Windows runs. Next: more real console programs (7-Zip), then
+   windows and graphics.
+5. **Games**: real OpenGL and Vulkan run (Mesa's llvmpipe and lavapipe), with 3D games to prove
+   it. Next: sound, so games stop running silently.
+6. Later: running make/gcc/cmake on the system itself.
+
+## Licenses of what's used
+
+- [Limine](https://codeberg.org/Limine/Limine) (BSD-2-Clause) is downloaded at build time. It starts the ISO on computers without UEFI, and its
+  boot protocol is the one our own bootloader speaks.
+- Rust crates: `limine`, `spin`, `linked_list_allocator` (MIT/Apache-2.0).
+- The console font is [Spleen](https://github.com/fcambus/spleen) 8x16 (BSD-2-Clause, `kernel/src/font-LICENSE`),
+  converted by `tools/bdf2rs.py`.
+- The apps' fonts, downloaded at build time: [Inter](https://rsms.me/inter/) and
+  [JetBrains Mono](https://www.jetbrains.com/lp/mono/), both SIL Open Font License (their OFL.txt
+  is copied next to them in `/usr/share/fonts`).
+- The test programs link against glibc (LGPL) from the build machine.
+- [SDL 2](https://libsdl.org/) (zlib license) is downloaded at build time. Chocolate Doom
+  (GPL-2.0) and Freedoom (BSD-3-Clause, its copyright file is copied next to the WAD) come from
+  the build machine's packages.
+- Window titles are drawn in [Inter](https://rsms.me/inter/) (SIL Open Font License,
+  `kernel/src/title-font-LICENSE`), pre-rendered into `kernel/src/title-font.bin`.
+- Lumen's icons are from the [Papirus](https://github.com/PapirusDevelopmentTeam/papirus-icon-theme) icon theme
+  (GPL-3.0, rendered to PNG by `tools/papirus.py` into `rootfs/usr/share/icons/papirus`), with KDE's [Oxygen](https://invent.kde.org/frameworks/oxygen-icons) icon theme
+  (LGPL-3.0-or-later; `rootfs/usr/share/icons/oxygen/README` and the license texts beside it).
+- Lumen's wallpapers are photos from [Wikimedia Commons](https://commons.wikimedia.org/) under
+  CC BY, CC BY-SA and CC0, cropped and scaled; each one's author, license and source page are in
+  `rootfs/usr/share/backgrounds/CREDITS.txt`.

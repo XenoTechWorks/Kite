@@ -19,7 +19,7 @@ comptime {
 }
 pub const panic = std.debug.FullPanic(rt.panicHandler);
 
-const shell = "/bin/kpsh";
+const shell = "/bin/fresh";
 const greeter = "/bin/greeter";
 
 const env = [_:null]?[*:0]const u8{
@@ -28,7 +28,7 @@ const env = [_:null]?[*:0]const u8{
     "HOME=/root",
     "USER=root",
     "LOGNAME=root",
-    "SHELL=/bin/kpsh",
+    "SHELL=/bin/fresh",
     "TERM=linux",
     "LANG=C.UTF-8",
     null,
@@ -113,7 +113,7 @@ fn showFile(path: [*:0]const u8) void {
 fn startShell() usize {
     const pid = sys.syscall0(sys.nr.fork);
     if (pid == 0) {
-        const open = [_:null]?[*:0]const u8{ "-kpsh", null };
+        const open = [_:null]?[*:0]const u8{ "-fresh", null };
         const ask = [_:null]?[*:0]const u8{ "login", null };
         const asks = accounts.lock("root") != .open;
         const argv: [*:null]const ?[*:0]const u8 = if (asks) &ask else &open;
@@ -145,7 +145,7 @@ pub fn main(_: rt.Args) u8 {
         if (first) showFile("/etc/motd");
         const shell_pid = startShell();
         if (first) {
-            report(true, "Started kpsh, the shell, on the console (pid {d})", .{shell_pid});
+            report(true, "Started fresh, the shell, on the console (pid {d})", .{shell_pid});
             startGreeter();
             first = false;
         }

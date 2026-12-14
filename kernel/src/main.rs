@@ -97,7 +97,7 @@ static PAGING_MODE: limine::request::PagingModeRequest =
 #[unsafe(link_section = ".limine_requests_end")]
 static REQUESTS_END: RequestsEndMarker = RequestsEndMarker::new();
 
-pub const VERSION: &str = "0.1.0";
+pub const VERSION: &str = "0.2.0";
 
 struct SerialWriter;
 

@@ -43,7 +43,7 @@ with Machine() as m:
     check("nothing failed", not any(s == "FAILED" for s, _ in lines), [l for l in lines if l[0] == "FAILED"])
     check("the disk and the network come up", any(t.startswith("Mounted /root") for _, t in lines) and any(t.startswith("Network: virtio-net") for _, t in lines), lines)
     check("init is pid 1", any(t == "Started /sbin/init (pid 1)" for _, t in lines), lines)
-    check("init starts the shell", any(t.startswith("Started kpsh") for _, t in lines), lines)
+    check("init starts the shell", any(t.startswith("Started fresh") for _, t in lines), lines)
     check("`text` keeps the desktop off", any("Not starting the login screen" in t and "text" in t for _, t in lines), lines)
     cmdline = m.run("cat /proc/cmdline")
     check("/proc/cmdline has the command line", cmdline is not None and cmdline.strip() == "text", cmdline)

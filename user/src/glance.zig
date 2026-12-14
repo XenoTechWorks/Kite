@@ -1,4 +1,4 @@
-//! kpfetch: Kite's own system summary, in the style of fastfetch and neofetch.
+//! glance: your system at a glance, Kite's own summary in the style of fastfetch and neofetch.
 //!
 //! Everything comes from the kernel the usual Linux way: uname, sysinfo, statfs, /proc and /etc.
 
@@ -158,7 +158,7 @@ pub fn main(args: rt.Args) u8 {
     const up: u64 = @intCast(@max(info.uptime, 0));
     if (up >= 3600) item("Uptime", "{d}h {d}m", .{ up / 3600, up % 3600 / 60 }) else if (up >= 60) item("Uptime", "{d} min {d} s", .{ up / 60, up % 60 }) else item("Uptime", "{d} seconds", .{up});
 
-    const shell = args.env("SHELL") orelse "/bin/kpsh";
+    const shell = args.env("SHELL") orelse "/bin/fresh";
     const shell_name = if (std.mem.lastIndexOfScalar(u8, shell, '/')) |slash| shell[slash + 1 ..] else shell;
     item("Shell", "{s}", .{shell_name});
     var ws: [4]u16 = .{ 0, 0, 0, 0 };

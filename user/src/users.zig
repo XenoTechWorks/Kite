@@ -258,7 +258,7 @@ fn useradd(args: rt.Args) u8 {
     while (want_uid == null and findAccount(text, null, uid) != null) uid += 1;
 
     var line: [512]u8 = undefined;
-    const entry = std.fmt.bufPrint(&line, "{s}{s}:x:{d}:{d}::/home/{s}:/bin/kpsh\n", .{
+    const entry = std.fmt.bufPrint(&line, "{s}{s}:x:{d}:{d}::/home/{s}:/bin/fresh\n", .{
         if (text.len > 0 and text[text.len - 1] != '\n') "\n" else "",
         name,
         uid,

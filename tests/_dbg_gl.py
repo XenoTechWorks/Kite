@@ -46,14 +46,14 @@ def main():
             run(f'cat {path} > /dev/null; echo FONT_EXIT=$?')
         run('ls /usr/bin/strace')
         if args.single_threaded:
-            # kpsh does not parse NAME=value command syntax.
+            # fresh does not parse NAME=value command syntax.
             run('export LP_NUM_THREADS=0')
         started = run('strace -f -o /tmp/neverball.trace neverball > /tmp/neverball.log 2>&1 &')
         job = re.search(r'\[(\d+)\] \d+', started)
         if not job:
             raise RuntimeError('The shell did not start the tracing job')
         time.sleep(max(0, args.seconds))
-        jobs = run('jobs')  # Guest kpsh builtin; ps is not installed.
+        jobs = run('jobs')  # Guest fresh builtin; ps is not installed.
         (artifacts / 'jobs.log').write_text(jobs)
         m.screenshot(str(artifacts / 'neverball.png'))
         # Freeze a surviving job so cat reaches EOF even when the trace is growing.

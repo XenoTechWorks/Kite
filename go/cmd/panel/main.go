@@ -49,6 +49,7 @@ const (
 // An app the menu offers, or (with an action) something Lumen does.
 type app struct {
 	name, path, icon string
+	needs            string      // another program it can't do without
 	action           string      // sent to Lumen (LUMEN_CONTROL) instead of starting a program
 	args             []string    // what the program is started with
 	picture          image.Image // its own icon, for what Software installed
@@ -86,7 +87,7 @@ var catalog = []app{
 	{name: "System Monitor", path: "/bin/sysmon", icon: "utilities-system-monitor"},
 	{name: "Settings", path: "/bin/settings", icon: "preferences-system"},
 	{name: "Desktop Settings", path: "/bin/desktop-settings", icon: "preferences-desktop"},
-	{name: "Doom", path: "/bin/doom", icon: "applications-games"},
+	{name: "Doom", path: "/bin/doom", icon: "applications-games", needs: "/bin/chocolate-doom"},
 	{name: "Install Kite", path: "/bin/install", icon: "drive-harddisk"},
 }
 
@@ -327,7 +328,7 @@ func (p *panel) appsMenu() {
 		y += menuRow
 	}
 	for _, ap := range catalog {
-		if wayland.Exists(ap.path) || os.Getenv("PANEL_ALL_APPS") != "" {
+		if wayland.Exists(ap.path) && (ap.needs == "" || wayland.Exists(ap.needs)) || os.Getenv("PANEL_ALL_APPS") != "" {
 			add(ap)
 		}
 	}
@@ -411,7 +412,7 @@ func installed() []app {
 		if terminal {
 			ap.path, ap.args = "/bin/terminal", []string{"-e", run}
 		} else {
-			ap.path, ap.args = "/bin/kpsh", []string{"-c", run}
+			ap.path, ap.args = "/bin/fresh", []string{"-c", run}
 		}
 		if f, err := os.Open(store + "/" + d.Name() + "/.package/icon.png"); err == nil {
 			if img, err := png.Decode(f); err == nil {

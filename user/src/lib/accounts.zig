@@ -52,7 +52,7 @@ pub const Iterator = struct {
             const gid = std.fmt.parseInt(u32, fields.next() orelse "", 10) catch continue;
             const full = std.mem.sliceTo(fields.next() orelse "", ',');
             const home = fields.next() orelse "/";
-            const shell = std.mem.trimEnd(u8, fields.next() orelse "/bin/kpsh", "\r");
+            const shell = std.mem.trimEnd(u8, fields.next() orelse "/bin/fresh", "\r");
             return .{ .name = name, .uid = uid, .gid = gid, .title = if (full.len > 0) full else name, .home = home, .shell = shell };
         }
         return null;
@@ -183,16 +183,19 @@ pub fn keep() void {
 /// the kept files don't (a new system account) stays. How many people have an account.
 pub fn restore() usize {
     for (kept_files) |f| {
-        const saved = file.read(f.kept) catch continue;
+        const as_kept = file.read(f.kept) catch continue;
+        defer gpa.free(as_kept);
+        // (Accounts from before the shell was renamed, in December 2026.)
+        const saved = std.mem.replaceOwned(u8, gpa, as_kept, ":/bin/kpsh\n", ":/bin/fresh\n") catch continue;
         defer gpa.free(saved);
         if (saved.len == 0) continue;
-        const fresh = readOrEmpty(f.live);
-        defer gpa.free(fresh);
+        const shipped = readOrEmpty(f.live);
+        defer gpa.free(shipped);
         var out = std.ArrayList(u8).empty;
         defer out.deinit(gpa);
         out.appendSlice(gpa, std.mem.trimEnd(u8, saved, "\n")) catch continue;
         out.append(gpa, '\n') catch continue;
-        var lines = std.mem.splitScalar(u8, fresh, '\n');
+        var lines = std.mem.splitScalar(u8, shipped, '\n');
         while (lines.next()) |line| {
             if (line.len == 0 or hasLine(saved, std.mem.sliceTo(line, ':'))) continue;
             out.appendSlice(gpa, line) catch continue;

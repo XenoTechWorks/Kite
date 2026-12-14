@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 pub fn uname(out: u64) -> SysResult {
     // "Linux" as the system name, like WSL1 did: programs and scripts check it to pick Linux behaviour.
-    let fields = ["Linux", "kite", "6.12.0-kite", "#1 Kite 0.1", "x86_64", "(none)"];
+    let fields = ["Linux", "kite", "6.12.0-kite", "#1 Kite 0.2", "x86_64", "(none)"];
     let mut buf = [0u8; 65 * 6];
     for (i, f) in fields.iter().enumerate() {
         buf[i * 65..i * 65 + f.len()].copy_from_slice(f.as_bytes());

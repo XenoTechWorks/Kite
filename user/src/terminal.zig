@@ -1,4 +1,4 @@
-//! terminal: a shell in a window. It opens a text window, makes a pseudo-terminal, starts kpsh on
+//! terminal: a shell in a window. It opens a text window, makes a pseudo-terminal, starts fresh on
 //! its inside end, and passes bytes both ways: what the shell prints goes to the window, what's
 //! typed in the window goes to the shell. When the window is resized, the shell is told the new
 //! size. Closing the window hangs up on the shell; the shell exiting closes the window.
@@ -20,7 +20,7 @@ const TIOCSPTLCK = 0x40045431;
 const O_NOCTTY = 0o400;
 const SIGHUP = 1;
 
-const shell = "/bin/kpsh";
+const shell = "/bin/fresh";
 const view = @import("terminal/view.zig");
 
 var envp: [*:null]const ?[*:0]const u8 = undefined;
@@ -71,8 +71,8 @@ fn spawnShell(inside: [*:0]const u8, command: ?[*:0]const u8) usize {
         _ = ioctl(tty, TIOCSCTTY, 0);
         for (0..3) |fd| _ = sys.syscall2(sys.nr.dup2, @bitCast(@as(isize, tty)), fd);
         if (tty > 2) sys.close(tty);
-        const interactive = [_:null]?[*:0]const u8{ "-kpsh", null };
-        const one = [_:null]?[*:0]const u8{ "kpsh", "-c", command, null };
+        const interactive = [_:null]?[*:0]const u8{ "-fresh", null };
+        const one = [_:null]?[*:0]const u8{ "fresh", "-c", command, null };
         const argv: [*:null]const ?[*:0]const u8 = if (command != null) &one else &interactive;
         // TERMINAL_SHELL picks another shell (for trying Terminal on a Linux PC).
         var sh_buf: [256]u8 = undefined;
@@ -151,8 +151,8 @@ pub fn main(args: rt.Args) u8 {
         _ = ioctl(tty, TIOCSCTTY, 0);
         for (0..3) |fd| _ = sys.syscall2(sys.nr.dup2, @bitCast(@as(isize, tty)), fd);
         if (tty > 2) sys.close(tty);
-        const interactive = [_:null]?[*:0]const u8{ "-kpsh", null };
-        const one = [_:null]?[*:0]const u8{ "kpsh", "-c", command, null };
+        const interactive = [_:null]?[*:0]const u8{ "-fresh", null };
+        const one = [_:null]?[*:0]const u8{ "fresh", "-c", command, null };
         const argv: [*:null]const ?[*:0]const u8 = if (command != null) &one else &interactive;
         _ = sys.syscall3(sys.nr.execve, @intFromPtr(shell), @intFromPtr(argv), @intFromPtr(args.envp));
         rt.complain("terminal", shell, 2);

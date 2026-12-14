@@ -9,7 +9,7 @@
 //! Three kinds of package:
 //!   .deb          a Linux package: an `ar` archive holding control.tar.gz and data.tar.gz
 //!   .zip          a Windows program kept as it is: unpacked into /opt/NAME, with its .exe
-//!                 files reachable by name (they run through the Windows layer, see the README)
+//!                 files reachable by name (they run through the Windows layer, see docs/details.md)
 //!   .exe          one Windows program, copied into /bin
 //!
 //! What a package installed is written down in /var/lib/pkg, so `pkg remove` can undo it.
