@@ -65,7 +65,7 @@ shutil.copyfile(os.path.join(ROOT, "out/disk.img"), disk)
 try:
     with Machine(disk=disk, scratch_disk=False, desktop=True) as m:
         # The splash is up until the login screen shows its wallpaper (which takes a few seconds to
-        # decode under emulation): the kite's red lower right panel.
+        # decode under emulation): the kite's blue lower right panel.
         path = os.path.join(tempfile.gettempdir(), f"kite-splash-{os.getpid()}.png")
         m.screenshot(path)
         _, _, rows = read_png(path)
@@ -73,7 +73,7 @@ try:
             shutil.copyfile(path, os.path.join(out, "boot-splash.png"))
         os.unlink(path)
         panel = rows[800 // 2 - 80 - 10][1280 // 2 + 10]
-        check("booting to the desktop shows the splash", panel == (0xc2, 0x43, 0x2e), panel)
+        check("booting to the desktop shows the splash", panel == (0x2f, 0x6f, 0xc0), panel)
         m.drain(1.5)  # init's last lines can come just after the prompt
         lines = statuses(m.text())
         check("booting normally starts the login screen", any(t.startswith("Started the login screen") for _, t in lines), lines)

@@ -853,6 +853,12 @@ fn tty_ioctl(tty: &alloc::sync::Arc<crate::tty::Tty>, request: u32, arg: u64) ->
     const TCSETS: u32 = 0x5402;
     const TCSETSW: u32 = 0x5403;
     const TCSETSF: u32 = 0x5404;
+    // The same with the line speeds after it ("termios2"): what glibc uses from 2.42 on.
+    const TCGETS2: u32 = 0x802C_542A;
+    const TCSETS2: u32 = 0x402C_542B;
+    const TCSETSW2: u32 = 0x402C_542C;
+    const TCSETSF2: u32 = 0x402C_542D;
+    const SPEED: u32 = 38400;
     const TCSBRK: u32 = 0x5409;
     const TCXONC: u32 = 0x540A;
     const TCFLSH: u32 = 0x540B;
@@ -873,9 +879,16 @@ fn tty_ioctl(tty: &alloc::sync::Arc<crate::tty::Tty>, request: u32, arg: u64) ->
             user::write_struct(p.space(), arg, &tty.termios())?;
             Ok(0)
         }
-        TCSETS | TCSETSW | TCSETSF => {
+        TCGETS2 => {
+            user::write_struct(p.space(), arg, &tty.termios())?;
+            let speeds_at = arg + core::mem::size_of::<crate::tty::Termios>() as u64;
+            user::write_struct(p.space(), speeds_at, &[SPEED, SPEED])?;
+            Ok(0)
+        }
+        // (There's no line to have a speed, so a new one changes nothing.)
+        TCSETS | TCSETSW | TCSETSF | TCSETS2 | TCSETSW2 | TCSETSF2 => {
             let t: crate::tty::Termios = user::read_struct(p.space(), arg)?;
-            if request == TCSETSF {
+            if request == TCSETSF || request == TCSETSF2 {
                 tty.flush_input();
             }
             tty.set_termios(t);

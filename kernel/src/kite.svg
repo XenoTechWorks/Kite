@@ -2,16 +2,16 @@
   <!-- The mark: a paper kite, four panels over a cross of sticks, and its tail with three bows.
        Drawn by the bootloader and the kernel's splash. After changing it: tools/mark.py -->
   <path d="M64.5 124 C50 140 80 141 70 156 C66 165 54 166 44 170" fill="none" stroke="#c9bfae" stroke-width="2" stroke-linecap="round"/>
-  <g fill="#e2573f">
+  <g fill="#4a90e2">
     <path d="M61 133 l-9 -4 l1 9 z M61 133 l9 4 l0 -9 z"/>
     <path d="M71 149 l-9 -3 l2 9 z M71 149 l9 3 l-1 -9 z"/>
     <path d="M58 165 l-5 -8 l-4 8 z M58 165 l5 8 l4 -8 z"/>
   </g>
   <g transform="translate(86 62) rotate(19)">
-    <path d="M0 -56 L-42 -10 L0 -10 Z" fill="#e2573f"/>
+    <path d="M0 -56 L-42 -10 L0 -10 Z" fill="#4a90e2"/>
     <path d="M0 -56 L42 -10 L0 -10 Z" fill="#f2e7d5"/>
     <path d="M-42 -10 L0 66 L0 -10 Z" fill="#f2e7d5"/>
-    <path d="M42 -10 L0 66 L0 -10 Z" fill="#c2432e"/>
+    <path d="M42 -10 L0 66 L0 -10 Z" fill="#2f6fc0"/>
     <path d="M0 -56 V66 M-42 -10 H42" stroke="#14171d" stroke-width="2" fill="none"/>
   </g>
 </svg>
