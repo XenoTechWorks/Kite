@@ -1,13 +1,13 @@
-//! Vela's wallpaper: one of the photos in /usr/share/backgrounds (JPEGs, with small copies in
-//! thumbs/ for the picker; credits in CREDITS.txt there), the one chosen in Vela's settings.
-//! When none can be read, a night sky drawn here, with the stars of Vela joined up on the right.
+//! The wallpaper, Lumen's and the login screen's: one of the photos in /usr/share/backgrounds
+//! (JPEGs; credits in CREDITS.txt there), the one chosen in Desktop Settings (lib/lumenconf.zig).
+//! When none can be read, a night sky drawn here, with a kite among its stars.
 
 const std = @import("std");
 const gui = @import("../lib/gui.zig");
 const file = @import("../lib/file.zig");
 const jpeg = @import("../lib/jpeg.zig");
 const sys = @import("../lib/sys.zig");
-const settings = @import("settings.zig");
+const settings = @import("../lib/lumenconf.zig");
 const Canvas = gui.Canvas;
 
 const gpa = std.heap.page_allocator;
@@ -90,7 +90,7 @@ fn readSmall(path: [*:0]const u8, buf: []u8) ?[]const u8 {
     return buf[0..n];
 }
 
-/// Makes `slug` the wallpaper, and remembers it (in /root, which is kept across boots).
+/// Makes `slug` the wallpaper, and remembers it.
 pub fn choose(slug: []const u8) void {
     settings.setWallpaper(slug);
     settings.save();
@@ -103,15 +103,6 @@ pub fn paint(c: *Canvas) void {
         if (paintPhoto(c, ch.slug)) return;
     }
     paintSky(c);
-}
-
-/// A wallpaper's small picture for the picker, decoded (the caller deinits it).
-pub fn thumbnail(slug: []const u8) ?jpeg.Image {
-    var path: [256]u8 = undefined;
-    const p = std.fmt.bufPrint(&path, dir ++ "/thumbs/{s}.jpg\x00", .{slug}) catch return null;
-    const data = file.read(@ptrCast(p.ptr)) catch return null;
-    defer gpa.free(data);
-    return jpeg.decode(data) catch null;
 }
 
 /// A photo scaled to cover the canvas (cut at the sides or top and bottom if the shape differs),
@@ -160,8 +151,8 @@ const glows = [_]Glow{
     .{ .x = 0.15, .y = 0.85, .reach = 0.5, .color = 0x123a5c, .strength = 0.55 },
 };
 
-/// The constellation, as fractions of the screen, joined in this order.
-const vela = [_][2]f32{ .{ 0.66, 0.26 }, .{ 0.73, 0.2 }, .{ 0.82, 0.23 }, .{ 0.87, 0.34 }, .{ 0.8, 0.43 }, .{ 0.7, 0.4 } };
+/// The constellation, as fractions of the screen, joined in this order: a kite.
+const kite = [_][2]f32{ .{ 0.78, 0.14 }, .{ 0.86, 0.26 }, .{ 0.74, 0.46 }, .{ 0.69, 0.23 } };
 
 fn paintSky(c: *Canvas) void {
     const w: f32 = @floatFromInt(c.w);
@@ -200,12 +191,12 @@ fn paintSky(c: *Canvas) void {
         }
     }
 
-    // Vela, faintly joined, its stars a little bigger with a halo.
-    for (vela, 0..) |p, i| {
-        const q = vela[(i + 1) % vela.len];
+    // The kite, faintly joined, its stars a little bigger with a halo.
+    for (kite, 0..) |p, i| {
+        const q = kite[(i + 1) % kite.len];
         c.line(p[0] * w, p[1] * h, q[0] * w, q[1] * h, 1.2, 0x39457a);
     }
-    for (vela) |p| {
+    for (kite) |p| {
         c.circle(p[0] * w, p[1] * h, 6, 0x252f5c);
         c.circle(p[0] * w, p[1] * h, 2.4, 0xeef2ff);
     }

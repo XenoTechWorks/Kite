@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boots KernelProject2, runs the given commands one after another, and saves the screen.
+"""Boots Kite, runs the given commands one after another, and saves the screen.
 
     tests/screenshot.py kpfetch               -> out/screen.png
     OUT=out/fetch.png tests/screenshot.py fastfetch

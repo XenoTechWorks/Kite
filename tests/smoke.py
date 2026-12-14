@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boots KernelProject2, runs each command after the previous one has finished, and checks that
+"""Boots Kite, runs each command after the previous one has finished, and checks that
 its output contains the expected text. Prints ok/FAIL per check; exit status 1 if any failed.
 
     tests/smoke.py              all checks
@@ -12,12 +12,12 @@ from machine import Machine
 
 # (command, text its output must contain)
 CHECKS = [
-    ("uname -a", "Linux kernelproject2"),
+    ("uname -a", "Linux kite"),
     ("ls /", "lib64"),
     ("hello-static one two", "argument 2: two"),
     ("hello-dynamic", "Hello from glibc"),
     ("echo piped | cat", "piped"),
-    ("cat /etc/os-release > /tmp/x && cat /tmp/x", 'PRETTY_NAME="KernelProject2'),
+    ("cat /etc/os-release > /tmp/x && cat /tmp/x", 'PRETTY_NAME="Kite'),
     ("cd /tmp; mkdir -p a/b; ls a", "b"),
     ("rm -r /tmp/a; ls /tmp", "x"),
     ("nosuchcommand; echo status $?", "status 127"),
@@ -31,7 +31,7 @@ CHECKS = [
     ("kill -NOPE 1", "no such signal"),
     ("cat /proc/meminfo", "MemTotal:"),
     ("ls /proc/self/", "cmdline"),
-    ("fastfetch", "Kernel: Linux 6.12.0-kp2"),
+    ("fastfetch", "Kernel: Linux 6.12.0-kite"),
     ("kpfetch", "Kernel"),
     ("signal-test", "signals: 11/11 passed"),
     ("thread-test", "threads: 6/6 passed"),
@@ -56,7 +56,7 @@ CHECKS = [
     ("dlltest.exe", "dlls: 10/10 passed"),
     ("cpp.exe", "cpp: 7/7 passed"),
     ("cpp-dll.exe", "cpp: 7/7 passed"),
-    ("busybox64.exe uname -a", "Windows_NT kernelproject2 10.0 19045"),
+    ("busybox64.exe uname -a", "Windows_NT kite 10.0 19045"),
     ("busybox64.exe sh -c 'echo b a c | tr \" \" \"\\n\" | sort | tr -d \"\\n\"; echo'", "abc"),
     ("busybox64.exe sh -c 'x=$(echo sub); echo got $x'", "got sub"),
     ("busybox64.exe md5sum /etc/os-release | busybox64.exe cut -c1-8", ""),

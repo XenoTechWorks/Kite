@@ -1,13 +1,14 @@
-//! lumen: KernelProject2's Wayland compositor. Programs that speak Wayland (our own, and Linux's:
+//! lumen: Kite's Wayland compositor. Programs that speak Wayland (our own, and Linux's:
 //! GTK apps, ...) connect to it and show their windows; Lumen puts them on the screen, draws their
 //! title bars, and sends them the pointer and keyboard. See lumen/server.zig.
 //!
 //!     lumen [program args...]    start Lumen and its panel (/bin/panel), then that program
-//!     lumen --session            as init starts it: if Lumen can't take the screen, Vela (the
-//!                                backup desktop) starts in its place
 //!
-//! On KernelProject2 Lumen is the desktop window under everything (like Vela; leave Vela first).
-//! Anywhere else, or with LUMEN_HEADLESS=1, it draws into memory instead, and reads commands from
+//! Usually the login screen (greeter.zig) starts it, for whoever logged in, and takes over again
+//! when it ends. It's Lumen that asks it to lock the screen, restart or shut down (the panel's
+//! menu has them; see lumen/session.zig). Started by hand, from the command line, it goes back there.
+//!
+//! On Kite Lumen is the desktop window under everything. Anywhere else, or with LUMEN_HEADLESS=1, it draws into memory instead, and reads commands from
 //! its standard input (for tests, on a Linux PC too):
 //!
 //!     motion X Y | press B | release B | scroll N | key C | type TEXT | shot FILE.ppm | quit
@@ -21,9 +22,8 @@ const gui = @import("lib/gui.zig");
 const sys = rt.sys;
 const os = @import("lib/wayland/os.zig");
 const server = @import("lumen/server.zig");
-const wallpaper = @import("vela/wallpaper.zig");
-const settings = @import("vela/settings.zig");
-const desktop = @import("lib/desktop.zig");
+const wallpaper = @import("lumen/wallpaper.zig");
+const session = @import("lumen/session.zig");
 const lumenconf = @import("lib/lumenconf.zig");
 pub const _start = rt._start;
 comptime {
@@ -34,8 +34,8 @@ pub const panic = std.debug.FullPanic(rt.panicHandler);
 var window: ?gui.Window = null;
 var wall: gui.Canvas = undefined;
 var panel_env: [130:null]?[*:0]const u8 = undefined;
-/// What to do on leaving: back to the command line, or on to Vela.
-var then: enum { exit, vela } = .exit;
+/// Whether the login screen started us (and listens).
+var in_session = false;
 var headless_canvas: gui.Canvas = undefined;
 
 fn presentWindow(r: gui.Rect) void {
@@ -52,7 +52,10 @@ var envp: [128:null]?[*:0]const u8 = undefined;
 
 pub fn main(args: rt.Args) u8 {
     const runtime_dir = args.env("XDG_RUNTIME_DIR") orelse "/tmp";
-    const session = args.argv.len > 1 and std.mem.eql(u8, std.mem.span(args.argv[1]), "--session");
+    if (args.env("KITE_SESSION") != null) {
+        in_session = true;
+        _ = sys.syscall3(72, session.fd, 2, 1); // fcntl(F_SETFD, FD_CLOEXEC): not for the apps
+    }
     const path = std.fmt.bufPrintSentinel(&path_buf, "{s}/wayland-1", .{runtime_dir}, 0) catch return 1;
 
     // The screen: the kernel's, or memory.
@@ -66,10 +69,8 @@ pub fn main(args: rt.Args) u8 {
         window = w;
         break :blk false;
     };
-    if (headless and session and args.env("LUMEN_HEADLESS") == null) {
-        rt.err.write("lumen: can't take the screen; starting Vela instead\n");
-        rt.err.flush();
-        desktop.run(.vela, args.envp);
+    if (headless and in_session and args.env("LUMEN_HEADLESS") == null) {
+        rt.err.write("lumen: can't take the screen\n");
         return 1;
     }
     if (headless) {
@@ -103,8 +104,8 @@ pub fn main(args: rt.Args) u8 {
     rt.err.print("lumen: listening at {s}{s}\n", .{ path, if (headless) " (headless)" else "" });
     rt.err.flush();
 
-    // The wallpaper: Vela's choice (Personalize, or "Next Wallpaper" in the panel's menu).
-    settings.load();
+    // The wallpaper: picked in Desktop Settings, or with "Next Wallpaper" in the panel's menu.
+    lumenconf.load();
     wallpaper.init();
     if (gui.Canvas.init(server.canvas.w, server.canvas.h)) |c| {
         wall = c;
@@ -112,11 +113,10 @@ pub fn main(args: rt.Args) u8 {
         server.wallpaper = &wall;
     }
 
-    lumenconf.load();
     applyTheme();
     server.damageAll();
     makeEnv(args, runtime_dir);
-    // The panel tells Lumen what to do (next wallpaper, switch to Vela, log out) through a pipe:
+    // The panel tells Lumen what to do (next wallpaper, lock, log out, restart, shut down) through a pipe:
     // its file descriptor 3.
     const control = os.pipe();
     // The panel (LUMEN_PANEL picks another; "none" for no panel), then the program asked for.
@@ -130,12 +130,13 @@ pub fn main(args: rt.Args) u8 {
                 var n: usize = 0;
                 while (envp[n]) |e| : (n += 1) panel_env[n] = e;
                 panel_env[n] = "LUMEN_CONTROL=3";
-                panel_env[n + 1] = null;
+                panel_env[n + 1] = if (in_session) "LUMEN_SESSION=1" else null;
+                panel_env[n + 2] = null;
                 os.spawnWithFd(&argv, &panel_env, p[1], 3);
             } else os.spawn(&argv, &envp);
         }
     }
-    if (args.argv.len > 1 and !session) startProgram(args);
+    if (args.argv.len > 1) startProgram(args);
 
     var stdin_buf: [512]u8 = undefined;
     var stdin_len: usize = 0;
@@ -205,9 +206,8 @@ pub fn main(args: rt.Args) u8 {
                     var lines = std.mem.tokenizeScalar(u8, buf[0..got], '\n');
                     while (lines.next()) |line| {
                         if (std.mem.eql(u8, line, "wallpaper next")) nextWallpaper();
-                        if (std.mem.eql(u8, line, "switch vela")) {
-                            then = .vela;
-                            running = false;
+                        if (in_session) {
+                            if (session.parse(line)) |word| session.say(word);
                         }
                         if (std.mem.eql(u8, line, "logout")) running = false;
                     }
@@ -221,13 +221,12 @@ pub fn main(args: rt.Args) u8 {
             if (pfd.revents & os.POLLIN != 0) server.readClient(c) else if (pfd.revents & (os.POLLHUP | os.POLLERR) != 0) c.gone = true;
         }
 
-        // Desktop Settings (or Vela's Personalize) changed something: show it.
+        // Desktop Settings changed something: show it.
         if (os.nowMs() -% last_conf_check >= 1000) {
             last_conf_check = os.nowMs();
             const stamp = confStamp();
             if (stamp != conf_stamp) {
                 conf_stamp = stamp;
-                settings.load();
                 lumenconf.load();
                 applyTheme();
                 if (server.wallpaper != null) wallpaper.paint(&wall);
@@ -237,34 +236,34 @@ pub fn main(args: rt.Args) u8 {
         if (server.wantsFrame() and os.nowMs() -% last_frame >= 16) {
             last_frame = os.nowMs();
             server.draw();
+            if (in_session and !said_ready) {
+                said_ready = true;
+                session.say(.ready);
+            }
         }
         server.flushAll();
         os.reap();
     }
     os.unlink(path.ptr);
     if (window) |*w| w.close();
-    // Lumen's files close as Vela starts in its place: every client sees it go.
-    if (then == .vela) desktop.become(.vela, args.envp);
     return 0;
 }
 
 var conf_stamp: i64 = 0;
+var said_ready = false;
 
-/// When the settings files last changed (their modification times, added together).
+/// When the settings last changed.
 fn confStamp() i64 {
-    var total: i64 = 0;
-    for ([_][*:0]const u8{ "/root/.config/vela.conf", lumenconf.path }) |p| {
-        var st: sys.Stat = undefined;
-        if (sys.stat(p, &st) == .ok) total +%= st.mtime *% 1000 +% @divTrunc(st.mtime_ns, 1_000_000);
-    }
-    return total;
+    var st: sys.Stat = undefined;
+    if (sys.stat(lumenconf.path().ptr, &st) != .ok) return 0;
+    return st.mtime *% 1000 +% @divTrunc(st.mtime_ns, 1_000_000);
 }
 
 fn applyTheme() void {
-    server.setTheme(lumenconf.light_titles, settings.colors[settings.color].top);
+    server.setTheme(lumenconf.light_titles, lumenconf.colors[lumenconf.color].top);
 }
 
-/// Shows the next of the wallpapers (and remembers it, for Vela too).
+/// Shows the next of the wallpapers (and remembers it).
 fn nextWallpaper() void {
     if (wallpaper.choices.len == 0 or server.wallpaper == null) return;
     var i: usize = 0;
@@ -355,7 +354,7 @@ fn makeEnv(args: rt.Args, runtime_dir: []const u8) void {
     var i: usize = 0;
     while (args.envp[i]) |entry| : (i += 1) {
         const s = std.mem.span(entry);
-        if (std.mem.startsWith(u8, s, "WAYLAND_DISPLAY=") or std.mem.startsWith(u8, s, "XDG_RUNTIME_DIR=")) continue;
+        if (std.mem.startsWith(u8, s, "WAYLAND_DISPLAY=") or std.mem.startsWith(u8, s, "XDG_RUNTIME_DIR=") or std.mem.startsWith(u8, s, "KITE_SESSION=")) continue;
         if (n + 3 >= envp.len) break;
         envp[n] = entry;
         n += 1;

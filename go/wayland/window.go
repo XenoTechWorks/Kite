@@ -44,7 +44,7 @@ func NewWindow(a *App, title string, w, h int) (*Window, error) {
 	})
 	c.Request(win.xdgSurface, 1, win.toplevel)
 	c.Request(win.toplevel, 2, title)
-	c.Request(win.toplevel, 3, "kernelproject2."+title)
+	c.Request(win.toplevel, 3, "kite."+title)
 	if mgr := a.Globals.Bind(c, "zxdg_decoration_manager_v1", 1, nil); mgr != 0 {
 		deco := c.NewID(nil)
 		c.Request(mgr, 1, deco, win.toplevel)

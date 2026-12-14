@@ -86,7 +86,7 @@ pub fn main(_: rt.Args) u8 {
     fruit_label = app.label("Pick a fruit", .{ .dim = true });
 
     const left = app.vbox(.{ .spacing = 14, .expand = true }, &.{
-        app.label("Hello from KernelProject2", .{ .size = 24 }),
+        app.label("Hello from Kite", .{ .size = 24 }),
         greeting,
         app.hbox(.{ .spacing = 8 }, &.{ name, app.suggestedButton("Say hi", .{ .f = sayHi }) }),
         app.hbox(.{ .spacing = 8 }, &.{ app.button("−", .{ .f = less }), count_label, app.button("+", .{ .f = more }) }),

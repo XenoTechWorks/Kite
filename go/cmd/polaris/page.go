@@ -25,7 +25,7 @@ import (
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/charset"
 
-	"kernelproject2/ui"
+	"kite/ui"
 )
 
 // A request for a page: where, and (for a form sent with POST) what to send.
@@ -47,7 +47,7 @@ type fetched struct {
 
 var client = &http.Client{Timeout: 30 * time.Second}
 
-const userAgent = "Mozilla/5.0 (X11; Linux x86_64; KernelProject2) Polaris/0.3"
+const userAgent = "Mozilla/5.0 (X11; Linux x86_64; Kite) Polaris/0.3"
 
 func get(u string, accept string, limit int64) ([]byte, string, *url.URL, error) {
 	req, err := http.NewRequest("GET", u, nil)
@@ -596,7 +596,7 @@ const startPage = `<html><head><title>Polaris</title></head><body>
 <input type="text" name="q" size="40" placeholder="Search the web"> <input type="submit" value="Search">
 </form>
 </center>
-<p>KernelProject2's browser, named after the North Star. Type an address or a search in the bar
+<p>Kite's browser, named after the North Star. Type an address or a search in the bar
 above, or here, and click links to follow them. Back is the Backspace key or the arrow button;
 the wheel, the arrow keys and Page Up/Down scroll; Tab goes from box to box on a page.</p>
 <h3>Sites that read well here</h3>

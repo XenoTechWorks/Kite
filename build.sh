@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds everything into out/kernelproject2.iso. Run inside Linux (WSL Ubuntu 24.04 works).
+# Builds everything into out/kite.iso. Run inside Linux (WSL Ubuntu 24.04 works).
 #
 #   ./build.sh          build the kernel, the programs, the boot archive and the ISO
 #
@@ -10,13 +10,13 @@ root="$(cd "$(dirname "$0")" && pwd)"
 out="$root/out"
 # The root filesystem is put together on a Linux filesystem: a Windows drive (/mnt/c in WSL) can't
 # keep Unix permissions, and every file would end up rwxrwxrwx.
-stage="${KP2_STAGE:-$HOME/.cache/kernelproject2/root}"
+stage="${KITE_STAGE:-$HOME/.cache/kite/root}"
 zig="${ZIG:-$HOME/tools/zig-x86_64-linux-0.17.0/zig}"
 limine="${LIMINE_DIR:-$HOME/tools/limine}"
 
 step() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 
-arch="${KP2_ARCH:-x86_64}"
+arch="${KITE_ARCH:-x86_64}"
 
 # aarch64 is a bring-up target for now: the kernel boots and reports what the bootloader gave it,
 # but the programs are still x86-64 (and the Windows layer is x86-only), so there is no boot
@@ -41,7 +41,7 @@ kernel="$root/kernel/target/x86_64-unknown-none/release/kernel"
 
 step "programs"
 rm -rf "$stage"
-mkdir -p "$stage/bin" "$stage/sbin" "$out"
+mkdir -p "$stage/bin" "$stage/sbin" "$stage/root" "$stage/tmp" "$out"  # (git keeps no empty folders)
 cp -r "$root/rootfs/." "$stage/"
 find "$stage" -type d -exec chmod 755 {} +
 find "$stage" -type f -exec chmod 644 {} +
@@ -50,7 +50,7 @@ find "$stage" -type f -exec chmod 644 {} +
 mkdir -p "$stage/usr"
 ln -s ../bin "$stage/usr/bin"
 ln -s ../sbin "$stage/usr/sbin"
-for program in init kpsh ls cat echo uname fileops kpfetch clock textclock widgets calc files edit textedit eyes gzip tar zip pkg users ping ifconfig host nc doom terminal vela lumen install pictures software sysmon settings desktop-settings play head tail printf; do
+for program in init kpsh ls cat echo uname fileops kpfetch clock textclock widgets calc files edit textedit eyes gzip tar zip pkg users ping ifconfig host nc doom terminal greeter lumen power install pictures software sysmon settings desktop-settings play head tail printf; do
     dest="$stage/bin/$program"
     [[ $program == init ]] && dest="$stage/sbin/init"
     "$zig" build-exe "$root/user/src/$program.zig" -target x86_64-linux-none -O ${ZIG_MODE:-ReleaseSmall} -fstrip \
@@ -61,6 +61,7 @@ for name in mkdir rm touch clear; do ln -sf fileops "$stage/bin/$name"; done
 for name in gunzip zcat; do ln -sf gzip "$stage/bin/$name"; done
 ln -sf zip "$stage/bin/unzip"
 for name in id whoami su login useradd passwd; do ln -sf users "$stage/bin/$name"; done
+for name in reboot poweroff shutdown; do ln -sf power "$stage/bin/$name"; done
 chmod 600 "$stage/etc/shadow"
 ln -sf kpsh "$stage/bin/sh"
 
@@ -119,7 +120,7 @@ g++ -std=c++20 -O2 -static -fno-exceptions -fno-rtti -Wall -Wextra -o "$stage/bi
 if command -v x86_64-w64-mingw32-gcc >/dev/null; then
     # Each test twice: against msvcrt.dll (mingw's default) and against the UCRT (ucrtbase.dll, what
     # Visual Studio uses). This GCC has no -mcrtdll, so a specs file swaps the runtime library.
-    ucrt_specs="$HOME/.cache/kernelproject2/ucrt.specs"
+    ucrt_specs="$HOME/.cache/kite/ucrt.specs"
     mkdir -p "$(dirname "$ucrt_specs")"
     x86_64-w64-mingw32-gcc -dumpspecs | sed 's/-lmsvcrt/-lucrt/g' > "$ucrt_specs"
     for program in hello winapi files threads; do
@@ -134,6 +135,10 @@ if command -v x86_64-w64-mingw32-gcc >/dev/null; then
     x86_64-w64-mingw32-g++ -O2 -static-libgcc -static-libstdc++ -o "$stage/bin/cpp.exe" "$root/tests/windows/cpp.cpp"
     x86_64-w64-mingw32-g++ -O2 -o "$stage/bin/cpp-dll.exe" "$root/tests/windows/cpp.cpp"
     mingw_dlls="$(dirname "$(x86_64-w64-mingw32-g++ -print-file-name=libstdc++-6.dll)")"
+    # (Arch keeps them apart from the compiler, and its C++ runtime uses winpthreads too.)
+    [[ -f "$mingw_dlls/libgcc_s_seh-1.dll" ]] || mingw_dlls="$(x86_64-w64-mingw32-gcc -print-sysroot)/bin"
+    [[ -f "$mingw_dlls/libgcc_s_seh-1.dll" ]] || mingw_dlls=/usr/x86_64-w64-mingw32/bin
+    [[ ! -f "$mingw_dlls/libwinpthread-1.dll" ]] || cp "$mingw_dlls/libwinpthread-1.dll" "$stage/bin/"
     cp "$mingw_dlls/libstdc++-6.dll" "$mingw_dlls/libgcc_s_seh-1.dll" "$stage/bin/"
 
 else
@@ -185,7 +190,7 @@ fi
 step "OpenSSH server (sshd)"
 sshd_bin=/usr/sbin/sshd
 if [[ ! -x "$sshd_bin" ]]; then
-    sshd_cache="$HOME/.cache/kernelproject2/sshd"
+    sshd_cache="$HOME/.cache/kite/sshd"
     if [[ ! -x "$sshd_cache/root/usr/sbin/sshd" || ! -e "$sshd_cache/root/usr/lib/x86_64-linux-gnu/libwrap.so.0" ]]; then
         mkdir -p "$sshd_cache"
         (cd "$sshd_cache" && apt-get download openssh-server libwrap0 >/dev/null)
@@ -264,7 +269,7 @@ if [[ -n "${WITH_GDB:-}" ]]; then
     step "gdb"
     gdb_root=""
     if [[ ! -x /usr/bin/gdb ]]; then
-        gdb_cache="$HOME/.cache/kernelproject2/gdb"
+        gdb_cache="$HOME/.cache/kite/gdb"
         if [[ ! -x "$gdb_cache/root/usr/bin/gdb" || ! -e "$gdb_cache/root/usr/lib/x86_64-linux-gnu/libipt.so.2" ]]; then
             mkdir -p "$gdb_cache"
             (cd "$gdb_cache" && apt-get download gdb libbabeltrace1 libdebuginfod1t64 libipt2 libsource-highlight4t64 >/dev/null)
@@ -335,7 +340,7 @@ if command -v dpkg-deb >/dev/null; then
 Package: hello
 Version: 1.0
 Architecture: all
-Maintainer: KernelProject2
+Maintainer: Kite
 Description: a sample package, to try `pkg install` with
 CONTROL
     printf '#!/bin/kpsh\necho "Hello from a package!"\n' > "$pkgdir/usr/bin/hello"
@@ -355,7 +360,7 @@ fi
 
 step "fonts"
 # Inter (SIL Open Font License) for graphical apps, downloaded once.
-fonts="$HOME/.cache/kernelproject2/fonts"
+fonts="$HOME/.cache/kite/fonts"
 mkdir -p "$fonts" "$stage/usr/share/fonts"
 if [[ ! -s "$fonts/Inter.ttf" ]]; then
     curl -sSLf -o "$fonts/Inter.ttf" "https://github.com/google/fonts/raw/main/ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf"
@@ -367,10 +372,22 @@ if [[ ! -s "$fonts/JetBrainsMono.ttf" ]]; then
     curl -sSLf -o "$fonts/JetBrainsMono-OFL.txt" "https://github.com/google/fonts/raw/main/ofl/jetbrainsmono/OFL.txt"
 fi
 cp "$fonts"/Inter.ttf "$fonts"/Inter-OFL.txt "$fonts"/JetBrainsMono.ttf "$fonts"/JetBrainsMono-OFL.txt "$stage/usr/share/fonts/"
-# Limine's UEFI program, for the installer to put on the disks it sets up (BSD-2-Clause).
-mkdir -p "$stage/usr/share/limine"
-cp "$limine/BOOTX64.EFI" "$stage/usr/share/limine/"
-cp "$limine/LICENSE" "$stage/usr/share/limine/LICENSE"
+step "Kite's bootloader (boot/)"
+# The UEFI program that starts Kite: on the ISO, and here for the installer to put on the disks it
+# sets up. Computers without UEFI start the ISO with Limine.
+loader="$out/BOOTX64.EFI"
+"$zig" build-exe --dep title-font --dep menu-font --dep splash-font --dep mark -target x86_64-uefi -O ReleaseSafe -fstrip \
+    -Mroot="$root/boot/main.zig" -Mtitle-font="$root/kernel/src/title-font.bin" \
+    -Mmenu-font="$root/boot/menu-font.bin" -Msplash-font="$root/kernel/src/splash-font.bin" \
+    -Mmark="$root/kernel/src/kite.bin" \
+    --name BOOTX64 -femit-bin="$loader" --cache-dir "$root/user/.zig-cache" --global-cache-dir "$HOME/.cache/zig"
+mkdir -p "$stage/usr/share/kite"
+cp "$loader" "$stage/usr/share/kite/BOOTX64.EFI"
+chmod 644 "$stage/usr/share/kite/BOOTX64.EFI"
+# The little disk image firmware starts a CD from (user/src/mkesp.zig).
+"$zig" build-exe "$root/user/src/mkesp.zig" -target x86_64-linux-none -O ReleaseSmall -fstrip -fsingle-threaded \
+    --name mkesp -femit-bin="$out/mkesp" --cache-dir "$root/user/.zig-cache" --global-cache-dir "$HOME/.cache/zig"
+"$out/mkesp" "$loader" "$out/efi.img"
 
 step "boot archive"
 rm -f "$out/initramfs.cpio"
@@ -406,12 +423,13 @@ rm -rf "$iso"
 mkdir -p "$iso/boot/limine" "$iso/EFI/BOOT"
 cp "$kernel" "$iso/boot/kernel"
 cp "$out/initramfs.cpio" "$iso/boot/initramfs.cpio"
-cp "$root/limine.conf" "$limine/limine-bios.sys" "$limine/limine-bios-cd.bin" "$limine/limine-uefi-cd.bin" "$iso/boot/limine/"
-cp "$limine/BOOTX64.EFI" "$iso/EFI/BOOT/"
+cp "$root/limine.conf" "$limine/limine-bios.sys" "$limine/limine-bios-cd.bin" "$iso/boot/limine/"
+cp "$out/efi.img" "$iso/boot/efi.img"
+cp "$loader" "$iso/EFI/BOOT/"
 xorriso -as mkisofs -quiet -R -r -J -b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 \
-    -boot-info-table -hfsplus -apm-block-size 2048 --efi-boot boot/limine/limine-uefi-cd.bin \
-    -efi-boot-part --efi-boot-image --protective-msdos-label "$iso" -o "$out/kernelproject2.iso" 2>/dev/null
-"$limine/limine" bios-install "$out/kernelproject2.iso" 2>/dev/null
+    -boot-info-table -hfsplus -apm-block-size 2048 --efi-boot boot/efi.img \
+    -efi-boot-part --efi-boot-image --protective-msdos-label "$iso" -o "$out/kite.iso" 2>/dev/null
+"$limine/limine" bios-install "$out/kite.iso" 2>/dev/null
 
 step "Software's packages (out/software)"
 # Games and apps for Software to install, made from Ubuntu's packages (see software/packages.toml).
@@ -424,7 +442,7 @@ elif command -v podman >/dev/null; then
     software_build=(bash "$root/software/build-in-container.sh")
 fi
 if [[ -z "${SKIP_SOFTWARE:-}" && ${#software_build[@]} -gt 0 ]]; then
-    if KP2_STAGE="$stage" "${software_build[@]}" > "$out/software.log" 2>&1; then
+    if KITE_STAGE="$stage" "${software_build[@]}" > "$out/software.log" 2>&1; then
         grep -v '^    [a-z0-9-]*$' "$out/software.log" || true
     else
         echo "    couldn't build them (see out/software.log); the old ones in out/software are kept"
@@ -452,4 +470,4 @@ elif [[ -d "$out/software" ]]; then
     echo "    out/software predates its system-libs list: build it again to be sure it matches this system"
 fi
 
-step "done: $out/kernelproject2.iso ($(du -h "$out/kernelproject2.iso" | cut -f1))"
+step "done: $out/kite.iso ($(du -h "$out/kite.iso" | cut -f1))"

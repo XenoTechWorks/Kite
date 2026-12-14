@@ -1,5 +1,5 @@
 /* An ordinary Linux C program, built with gcc and glibc and copied in unchanged.
- * If it runs on KernelProject2, so can other Linux programs that use the same calls. */
+ * If it runs on Kite, so can other Linux programs that use the same calls. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

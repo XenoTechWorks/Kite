@@ -49,7 +49,7 @@ pub fn short_name(path: &str) -> String {
 /// The contents of an executable file, checking it exists and is a regular file.
 fn read_file(path: &str) -> Result<Arc<fs::Node>, Errno> {
     let node = fs::lookup(path, true)?;
-    if node.kind_of() != Type::File || node.mode_bits() & 0o111 == 0 {
+    if node.kind_of() != Type::File || !node.allows(1) {
         return Err(EACCES);
     }
     Ok(node)

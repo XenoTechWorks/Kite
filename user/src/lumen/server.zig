@@ -604,7 +604,7 @@ fn bind(c: *Client, a: *wire.Args) void {
             c.conn.putInt(@intCast(canvas.w / 4));
             c.conn.putInt(@intCast(canvas.h / 4));
             c.conn.putInt(0);
-            c.conn.putString("KernelProject2");
+            c.conn.putString("Kite");
             c.conn.putString("Screen");
             c.conn.putInt(0);
             c.conn.end();

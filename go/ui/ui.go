@@ -136,7 +136,7 @@ func sqrt(x float64) float64 {
 // Font is a TrueType font at one size.
 type Font struct{ face font.Face }
 
-// FontPaths are where LoadFont looks: $UI_FONT, then KernelProject2's font, then common ones.
+// FontPaths are where LoadFont looks: $UI_FONT, then Kite's font, then common ones.
 var FontPaths = []string{
 	os.Getenv("UI_FONT"),
 	"/usr/share/fonts/Inter.ttf",

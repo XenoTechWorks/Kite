@@ -1,5 +1,5 @@
 // Package wayland is a small Wayland client in pure Go (no cgo, no libwayland), for
-// KernelProject2's compositor Lumen and any other Wayland compositor.
+// Kite's compositor Lumen and any other Wayland compositor.
 //
 // Conn speaks the wire format: messages of 32-bit words over a Unix socket, with open files
 // passed alongside (SCM_RIGHTS). Window (window.go) builds a window on top of it.

@@ -217,7 +217,7 @@ pub fn build() -> Arc<Node> {
         ("uptime".into(), file(uptime())),
         ("stat".into(), file(stat())),
         ("loadavg".into(), file(format!("0.00 0.00 0.00 1/{} 0\n", proc::all().count()))),
-        ("version".into(), file(format!("Linux version 6.12.0-kp2 (KernelProject2 {}) #1\n", crate::VERSION))),
+        ("version".into(), file(format!("Linux version 6.12.0-kite (Kite {}) #1\n", crate::VERSION))),
         ("mounts".into(), file(mounts())),
         ("swaps".into(), file("Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n")),
         ("filesystems".into(), file("nodev\ttmpfs\nnodev\tproc\nnodev\tsysfs\nnodev\tdevtmpfs\n")),
@@ -228,9 +228,9 @@ pub fn build() -> Arc<Node> {
                 (
                     "kernel".into(),
                     dir(alloc::vec![
-                        ("hostname".into(), file("kernelproject2\n")),
+                        ("hostname".into(), file("kite\n")),
                         ("ostype".into(), file("Linux\n")),
-                        ("osrelease".into(), file("6.12.0-kp2\n")),
+                        ("osrelease".into(), file("6.12.0-kite\n")),
                     ])
                 ),
                 (

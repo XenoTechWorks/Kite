@@ -218,6 +218,18 @@ impl Node {
         }
     }
 
+    /// May the running program touch it that way? `want` is 4 to read, 2 to write, 1 to run (or,
+    /// for a folder, to go through it).
+    pub fn allows(&self, want: u32) -> bool {
+        let who = crate::proc::asking();
+        // (Root goes through any folder.)
+        if who.is_root() && self.is_dir() {
+            return true;
+        }
+        let (uid, gid) = self.owner();
+        who.allows(self.mode_bits(), uid, gid, want)
+    }
+
     /// Who owns it: (user, group).
     pub fn owner(&self) -> (u32, u32) {
         match &self.kind {
@@ -599,6 +611,10 @@ fn lookup_depth(path: &str, follow: bool, depth: u32) -> Result<Arc<Node>, Errno
             continue;
         }
         check_name(part)?;
+        // Going through a folder takes its search permission ("x").
+        if node.is_dir() && !node.allows(1) {
+            return Err(EACCES);
+        }
         let next = node.child(part)?;
         let last = i + 1 == parts.len();
         if next.kind_of() == Type::Symlink && (!last || follow) {
@@ -673,7 +689,7 @@ pub fn uninstall(path: &str) {
 pub static DISK_MOUNT: Once<(String, Arc<Ext2>, String)> = Once::new();
 
 /// Mounts an ext2 file system at `path`, if there's one (None when there are no disks):
-/// the partition named "KernelProject2 home" on a GPT disk (what the installer makes), or else a
+/// the partition named "Kite home" on a GPT disk (what the installer makes), or else a
 /// disk that's ext2 as a whole (what build.sh makes). Programs' files there survive a reboot.
 /// Says where it found it.
 pub fn mount_disk(path: &str) -> Option<Result<String, String>> {
@@ -683,7 +699,9 @@ pub fn mount_disk(path: &str) -> Option<Result<String, String>> {
     }
     let mut places: Vec<(ext2::Place, String)> = Vec::new();
     for disk in 0..disks {
-        if let Some((number, first)) = gpt::find(disk, "KernelProject2 home") {
+        // Disks installed before the rename to Kite still have the old partition name.
+        let home = gpt::find(disk, "Kite home").or_else(|| gpt::find(disk, "KernelProject2 home"));
+        if let Some((number, first)) = home {
             let name = alloc::format!("{}{}", crate::drivers::virtio_blk::name(disk), number);
             places.push((ext2::Place { disk, base: first * 512 }, name));
         }

@@ -108,7 +108,7 @@ pub const Wl = struct {
         self.setTitle(title);
         c.begin(self.toplevel, 3); // set_app_id
         var app_id: [96]u8 = undefined;
-        c.putString(std.fmt.bufPrint(&app_id, "kernelproject2.{s}", .{title}) catch "kernelproject2");
+        c.putString(std.fmt.bufPrint(&app_id, "kite.{s}", .{title}) catch "kite");
         c.end();
         if (self.deco_mgr != 0) {
             const deco = self.newId();

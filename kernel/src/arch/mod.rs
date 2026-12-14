@@ -15,6 +15,8 @@ pub mod irq;
 #[cfg(target_arch = "x86_64")]
 pub mod percpu;
 #[cfg(target_arch = "x86_64")]
+pub mod power;
+#[cfg(target_arch = "x86_64")]
 pub mod serial;
 #[cfg(target_arch = "x86_64")]
 pub mod smp;

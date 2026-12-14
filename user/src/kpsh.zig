@@ -1,4 +1,4 @@
-//! kpsh: the KernelProject2 shell (a working name).
+//! kpsh: the Kite shell (a working name).
 //!
 //! A shell in the Linux/POSIX shape: read a line, split it into words, run builtins itself, and run
 //! everything else as a separate program with fork + execve + wait4. Supports pipes (|), redirection
@@ -803,7 +803,7 @@ fn runPipeline(commands: []Command, in_background: bool, label: []const u8) u8 {
 // ── Builtins ────────────────────────────────────────────────────────────────────────────────────
 
 const help_text =
-    \\kpsh, the KernelProject2 shell. Builtins:
+    \\kpsh, the Kite shell. Builtins:
     \\  cd [dir]          change directory (cd - goes back, cd alone goes home)
     \\  pwd               print the current directory
     \\  export NAME=value set an environment variable

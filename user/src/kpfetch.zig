@@ -1,4 +1,4 @@
-//! kpfetch: KernelProject2's own system summary, in the style of fastfetch and neofetch.
+//! kpfetch: Kite's own system summary, in the style of fastfetch and neofetch.
 //!
 //! Everything comes from the kernel the usual Linux way: uname, sysinfo, statfs, /proc and /etc.
 
@@ -16,16 +16,16 @@ const accent = "\x1b[1;36m"; // bright cyan
 const accent2 = "\x1b[1;34m"; // bright blue
 const label = "\x1b[1;36m";
 
-// "K2" in the ANSI Shadow lettering, K in cyan and 2 in blue.
+// "KITE" in the ANSI Shadow lettering, K in cyan and the rest in blue.
 const logo = [_][2][]const u8{
-    .{ " ██╗  ██╗", "██████╗ " },
-    .{ " ██║ ██╔╝", "╚════██╗" },
-    .{ " █████╔╝ ", " █████╔╝" },
-    .{ " ██╔═██╗ ", "██╔═══╝ " },
-    .{ " ██║  ██╗", "███████╗" },
-    .{ " ╚═╝  ╚═╝", "╚══════╝" },
+    .{ " ██╗  ██╗", "██╗████████╗███████╗" },
+    .{ " ██║ ██╔╝", "██║╚══██╔══╝██╔════╝" },
+    .{ " █████╔╝ ", "██║   ██║   █████╗  " },
+    .{ " ██╔═██╗ ", "██║   ██║   ██╔══╝  " },
+    .{ " ██║  ██╗", "██║   ██║   ███████╗" },
+    .{ " ╚═╝  ╚═╝", "╚═╝   ╚═╝   ╚══════╝" },
 };
-const logo_width = 19;
+const logo_width = 31;
 
 var file_buf: [16384]u8 = undefined;
 
@@ -146,7 +146,7 @@ pub fn main(args: rt.Args) u8 {
     var rule: [64]u8 = @splat('-');
     add("{s}", .{rule[0..@min(rule.len, user.len + 1 + host.len)]});
 
-    const os = if (readFile("/etc/os-release")) |t| field(t, "PRETTY_NAME", '=') orelse "KernelProject2" else "KernelProject2";
+    const os = if (readFile("/etc/os-release")) |t| field(t, "PRETTY_NAME", '=') orelse "Kite" else "Kite";
     var os_copy: [64]u8 = undefined;
     const os_name = os_copy[0..@min(os.len, os_copy.len)];
     @memcpy(os_name, os[0..os_name.len]);

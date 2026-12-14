@@ -24,7 +24,7 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 )
 
-const system = "You are Claude, chatting with the user in a text terminal on KernelProject2, a hobby " +
+const system = "You are Claude, chatting with the user in a text terminal on Kite, a hobby " +
 	"operating system. Your replies are shown as plain text: write short paragraphs and simple " +
 	"lists, and don't use Markdown tables or headings."
 

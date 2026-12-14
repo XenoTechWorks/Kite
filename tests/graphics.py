@@ -143,7 +143,7 @@ with Machine(software=True) as m:
     tail = (out or "").split("callstack setup to:")[-1]
     check("and its layer draws before the present layer",
           tail.find("VK_LAYER_MANGOHUD_overlay_x86_64") != -1
-          and tail.find("VK_LAYER_MANGOHUD_overlay_x86_64") < tail.find("VK_LAYER_KP2_present"), out)
+          and tail.find("VK_LAYER_MANGOHUD_overlay_x86_64") < tail.find("VK_LAYER_KITE_present"), out)
 
     m.run("neverball > /tmp/nb.log 2>&1 &")
     time.sleep(90)

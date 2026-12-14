@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# Builds SDL 2 for KernelProject2: SDL's own source, the same version Ubuntu ships (so programs
-# built against Ubuntu's take ours instead), with our video driver (SDL_kp2video.c) added and
+# Builds SDL 2 for Kite: SDL's own source, the same version Ubuntu ships (so programs
+# built against Ubuntu's take ours instead), with our video driver (SDL_kitevideo.c) added and
 # everything that needs X11, Wayland, a GPU or a sound server left out.
 #
 #     sdl2/build.sh OUTDIR     -> OUTDIR/libSDL2-2.0.so.0
 #
-# The download and the build are kept in ~/.cache/kernelproject2/sdl2, and only redone when the
+# The download and the build are kept in ~/.cache/kite/sdl2, and only redone when the
 # driver or this script change.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 out="$1"
 version=2.30.0
-cache="$HOME/.cache/kernelproject2/sdl2"
+cache="$HOME/.cache/kite/sdl2"
 src="$cache/SDL2-$version"
-stamp="$cache/built-$version-$(cat "$here/SDL_kp2video.c" "$0" | sha1sum | cut -c1-12)"
+stamp="$cache/built-$version-$(cat "$here/SDL_kitevideo.c" "$0" | sha1sum | cut -c1-12)"
 
 mkdir -p "$cache" "$out"
 if [[ ! -f "$stamp" ]]; then
@@ -26,8 +26,8 @@ if [[ ! -f "$stamp" ]]; then
 
     # Our driver goes in beside the others, and first in SDL's list of drivers to try. It's built
     # with the dummy driver (and checks for /dev/window), so it's there whenever that one is.
-    mkdir -p "$src/src/video/kernelproject2"
-    cp "$here/SDL_kp2video.c" "$src/src/video/kernelproject2/"
+    mkdir -p "$src/src/video/kite"
+    cp "$here/SDL_kitevideo.c" "$src/src/video/kite/"
     python3 - "$src" <<'PATCH'
 import sys
 src = sys.argv[1]
@@ -39,12 +39,12 @@ def patch(path, old, new):
     open(full, "w").write(text.replace(old, new))
 
 patch("src/video/SDL_sysvideo.h", "extern VideoBootStrap DUMMY_bootstrap;",
-      "extern VideoBootStrap KP2_bootstrap;\nextern VideoBootStrap DUMMY_bootstrap;")
+      "extern VideoBootStrap KITE_bootstrap;\nextern VideoBootStrap DUMMY_bootstrap;")
 patch("src/video/SDL_video.c", "    &DUMMY_bootstrap,\n#ifdef SDL_INPUT_LINUXEV",
-      "    &KP2_bootstrap,\n    &DUMMY_bootstrap,\n#ifdef SDL_INPUT_LINUXEV")
+      "    &KITE_bootstrap,\n    &DUMMY_bootstrap,\n#ifdef SDL_INPUT_LINUXEV")
 patch("CMakeLists.txt",
       "file(GLOB VIDEO_DUMMY_SOURCES ${SDL2_SOURCE_DIR}/src/video/dummy/*.c)\n    list(APPEND SOURCE_FILES ${VIDEO_DUMMY_SOURCES})",
-      "file(GLOB VIDEO_DUMMY_SOURCES ${SDL2_SOURCE_DIR}/src/video/dummy/*.c ${SDL2_SOURCE_DIR}/src/video/kernelproject2/*.c)\n    list(APPEND SOURCE_FILES ${VIDEO_DUMMY_SOURCES})")
+      "file(GLOB VIDEO_DUMMY_SOURCES ${SDL2_SOURCE_DIR}/src/video/dummy/*.c ${SDL2_SOURCE_DIR}/src/video/kite/*.c)\n    list(APPEND SOURCE_FILES ${VIDEO_DUMMY_SOURCES})")
 # Sound goes through OSS's /dev/dsp (the kernel's audio.rs). Without a sound card that can't be
 # opened, and SDL's silent driver, normally used only when asked for by name, would leave
 # programs that start audio and video together (SDL_Init(VIDEO | AUDIO)) failing outright, video

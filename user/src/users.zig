@@ -10,11 +10,12 @@
 //!
 //! Accounts live in /etc/passwd, and their passwords, hashed, in /etc/shadow, which only root can
 //! read. The hashing is sha256crypt ("$5$"), the same as Linux, so the files can be carried over.
+//! lib/accounts.zig does that part, and keeps both files on the disk across restarts.
 
 const std = @import("std");
 const rt = @import("lib/rt.zig");
 const file = @import("lib/file.zig");
-const sha = @import("lib/sha256.zig");
+const accounts = @import("lib/accounts.zig");
 const sys = rt.sys;
 pub const _start = rt._start;
 comptime {
@@ -23,8 +24,10 @@ comptime {
 pub const panic = std.debug.FullPanic(rt.panicHandler);
 
 const gpa = std.heap.page_allocator;
-const passwd_path = "/etc/passwd";
-const shadow_path = "/etc/shadow";
+const passwd_path = accounts.passwd_path;
+const shadow_path = accounts.shadow_path;
+const readFileOrEmpty = accounts.readOrEmpty;
+const findAccount = accounts.find;
 
 /// Who started this program. The program is set-user-id root, so the effective id is root
 /// whoever runs it: every "are you allowed to" question has to ask this one instead.
@@ -35,14 +38,6 @@ fn realUid() u32 {
 fn realGid() u32 {
     return @intCast(sys.syscall0(104));
 }
-
-const Account = struct {
-    name: []const u8,
-    uid: u32,
-    gid: u32,
-    home: []const u8,
-    shell: []const u8,
-};
 
 pub fn main(args: rt.Args) u8 {
     const me = args.get(0) orelse "id";
@@ -62,48 +57,6 @@ pub fn main(args: rt.Args) u8 {
     if (std.mem.startsWith(u8, name, "useradd")) return useradd(args);
     if (std.mem.startsWith(u8, name, "passwd")) return passwd(args.get(1));
     return id(args.get(1));
-}
-
-// ---- the files ----
-
-/// Walks /etc/passwd. `text` must stay alive as long as the account is used.
-fn findAccount(text: []const u8, wanted_name: ?[]const u8, wanted_uid: ?u32) ?Account {
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |line| {
-        if (line.len == 0 or line[0] == '#') continue;
-        var fields = std.mem.splitScalar(u8, line, ':');
-        const name = fields.next() orelse continue;
-        _ = fields.next() orelse continue; // the password field, always "x" these days
-        const uid = std.fmt.parseInt(u32, fields.next() orelse "", 10) catch continue;
-        const gid = std.fmt.parseInt(u32, fields.next() orelse "", 10) catch continue;
-        _ = fields.next(); // the full name
-        const home = fields.next() orelse "/";
-        const shell = std.mem.trimEnd(u8, fields.next() orelse "/bin/kpsh", "\r");
-        if (wanted_name) |w| {
-            if (!std.mem.eql(u8, name, w)) continue;
-        }
-        if (wanted_uid) |w| {
-            if (uid != w) continue;
-        }
-        return .{ .name = name, .uid = uid, .gid = gid, .home = home, .shell = shell };
-    }
-    return null;
-}
-
-fn readFileOrEmpty(path: [*:0]const u8) []u8 {
-    return file.read(path) catch gpa.alloc(u8, 0) catch unreachable;
-}
-
-/// Somebody's hashed password, or null when there's no /etc/shadow line for them.
-fn storedHash(text: []const u8, name: []const u8) ?[]const u8 {
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |line| {
-        var fields = std.mem.splitScalar(u8, line, ':');
-        const who = fields.next() orelse continue;
-        if (!std.mem.eql(u8, who, name)) continue;
-        return std.mem.trimEnd(u8, fields.next() orelse "", "\r");
-    }
-    return null;
 }
 
 // ---- asking ----
@@ -152,19 +105,6 @@ fn readLine(buf: []u8) ?[]const u8 {
     return buf[0..n];
 }
 
-/// A salt from the clock and the process id: not a secret, it just has to differ each time.
-fn makeSalt(buf: *[16]u8) []const u8 {
-    var ts: extern struct { sec: i64, nsec: i64 } = .{ .sec = 0, .nsec = 0 };
-    _ = sys.syscall2(sys.nr.clock_gettime, 0, @intFromPtr(&ts));
-    var v: u64 = @as(u64, @bitCast(ts.nsec)) ^ (@as(u64, @bitCast(ts.sec)) << 20) ^ sys.syscall0(39) << 7;
-    const alphabet = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-    for (buf) |*c| {
-        c.* = alphabet[v & 63];
-        v = v *% 6364136223846793005 +% 1442695040888963407;
-    }
-    return buf[0..];
-}
-
 // ---- the commands ----
 
 fn currentName(text: []const u8, uid: u32, buf: []u8) []const u8 {
@@ -199,29 +139,20 @@ fn id(who: ?[]const u8) u8 {
     return 0;
 }
 
-/// Checks a password, unless we're already root (who never has to prove anything).
-fn allowedToBecome(name: []const u8) bool {
-    if (realUid() == 0) return true; // already root
-    // This program is set-user-id root so it can read the hashes. If it still can't, say no
-    // rather than letting everyone in.
-    const shadow = file.read(shadow_path) catch {
-        rt.err.write("can't read /etc/shadow\n");
-        return false;
-    };
-    defer gpa.free(shadow);
-    const stored = storedHash(shadow, name) orelse "";
-    // As on Linux: nothing means no password, and "!" or "*" means nobody may log in as them.
-    if (stored.len == 0) return true;
-    if (stored[0] == '!' or stored[0] == '*') return false;
+/// Asks for `name`'s password, if they have one. Whether it was right (or there was none to ask).
+fn provePassword(name: []const u8, prompt: []const u8) bool {
+    switch (accounts.lock(name)) {
+        .open => return true,
+        .shut => return false,
+        .password => {},
+    }
     var buf: [256]u8 = undefined;
-    const given = askSecret("Password: ", &buf) orelse return false;
-    return sha.verify(given, stored);
+    const given = askSecret(prompt, &buf) orelse return false;
+    return accounts.check(name, given);
 }
 
-fn become(a: Account) u8 {
-    // The group first: once the user id is gone, changing the group isn't allowed any more.
-    // setgid/setuid set both the real and effective ids, so the root we borrowed is gone.
-    if (sys.check(sys.syscall1(106, a.gid)) == .err or sys.check(sys.syscall1(105, a.uid)) == .err) {
+fn become(a: accounts.Account, login_shell: bool) u8 {
+    if (!accounts.become(a)) {
         rt.err.write("can't change user\n");
         return 1;
     }
@@ -230,13 +161,14 @@ fn become(a: Account) u8 {
 
     var shell_buf: [512]u8 = undefined;
     const shell = rt.cstr(&shell_buf, a.shell) orelse return 1;
-    var home_env: [600]u8 = undefined;
-    var user_env: [600]u8 = undefined;
-    const home_line = std.fmt.bufPrintSentinel(&home_env, "HOME={s}", .{a.home}, 0) catch return 1;
-    const user_line = std.fmt.bufPrintSentinel(&user_env, "USER={s}", .{a.name}, 0) catch return 1;
-    const argv = [_:null]?[*:0]const u8{ shell, null };
-    const envp = [_:null]?[*:0]const u8{ rt.library_path, home_line.ptr, user_line.ptr, "PATH=/bin:/sbin:/usr/games", "TERM=linux", "LANG=C.UTF-8", null };
-    _ = sys.syscall3(sys.nr.execve, @intFromPtr(shell), @intFromPtr(&argv), @intFromPtr(&envp));
+    // A "-" in front of its name tells a shell that it's the first one after logging in.
+    var name_buf: [512]u8 = undefined;
+    const base = a.shell[if (std.mem.lastIndexOfScalar(u8, a.shell, '/')) |i| i + 1 else 0..];
+    const dashed = std.fmt.bufPrintSentinel(&name_buf, "-{s}", .{base}, 0) catch return 1;
+    const argv = [_:null]?[*:0]const u8{ if (login_shell) dashed.ptr else shell, null };
+    var env: accounts.Env = undefined;
+    env.init(a);
+    _ = sys.syscall3(sys.nr.execve, @intFromPtr(shell), @intFromPtr(&argv), @intFromPtr(&env.vars));
     rt.err.print("can't run {s}\n", .{a.shell});
     return 1;
 }
@@ -248,11 +180,12 @@ fn su(who: []const u8) u8 {
         rt.err.print("su: no such user: {s}\n", .{who});
         return 1;
     };
-    if (!allowedToBecome(who)) {
+    // Root never has to prove anything.
+    if (realUid() != 0 and !provePassword(who, "Password: ")) {
         rt.err.write("su: wrong password\n");
         return 1;
     }
-    return become(a);
+    return become(a, false);
 }
 
 fn login() u8 {
@@ -263,14 +196,33 @@ fn login() u8 {
         const text = readFileOrEmpty(passwd_path);
         defer gpa.free(text);
         const found = findAccount(text, who, null);
-        // Ask for the password either way, so a wrong name looks the same as a wrong password.
-        const ok = allowedToBecome(who) and found != null;
+        // Always ask, even though it's root that runs this: whoever is typing is a stranger. And
+        // ask for a password whether or not there is such an account, so a wrong name looks the
+        // same as a wrong password.
+        var ok = false;
+        if (found != null and accounts.lock(who) != .shut) {
+            ok = provePassword(who, "Password: ");
+        } else {
+            var buf: [256]u8 = undefined;
+            _ = askSecret("Password: ", &buf);
+        }
         if (!ok) {
+            const ts = [2]usize{ 1, 0 };
+            _ = sys.syscall2(sys.nr.nanosleep, @intFromPtr(&ts), 0);
             rt.out.write("Login incorrect\n\n");
             continue;
         }
-        return become(found.?);
+        return become(found.?, true);
     }
+}
+
+/// Names go into /etc/passwd, where ":" means something, and into paths.
+fn validName(name: []const u8) bool {
+    if (name.len == 0 or name.len > 32 or !std.ascii.isLower(name[0])) return false;
+    for (name) |c| {
+        if (!(std.ascii.isLower(c) or std.ascii.isDigit(c) or c == '-' or c == '_')) return false;
+    }
+    return true;
 }
 
 fn useradd(args: rt.Args) u8 {
@@ -291,6 +243,10 @@ fn useradd(args: rt.Args) u8 {
         rt.err.write("usage: useradd [-u UID] NAME\n");
         return 2;
     };
+    if (!validName(name)) {
+        rt.err.write("useradd: a name is 1 to 32 lowercase letters, digits, - and _, starting with a letter\n");
+        return 1;
+    }
     const text = readFileOrEmpty(passwd_path);
     defer gpa.free(text);
     if (findAccount(text, name, null) != null) {
@@ -311,16 +267,21 @@ fn useradd(args: rt.Args) u8 {
     }) catch return 1;
     if (!append(passwd_path, entry)) return 1;
 
+    // And a group of their own, with the same number.
+    var group_line: [128]u8 = undefined;
+    _ = append("/etc/group", std.fmt.bufPrint(&group_line, "{s}:x:{d}:\n", .{ name, uid }) catch return 1);
+
     var shadow_line: [128]u8 = undefined;
     const shadow_entry = std.fmt.bufPrint(&shadow_line, "{s}::::::::\n", .{name}) catch return 1;
     _ = append(shadow_path, shadow_entry);
+    accounts.keep();
 
     var home: [256]u8 = undefined;
     const home_dir = std.fmt.bufPrint(&home, "/home/{s}", .{name}) catch return 1;
     file.makePath(home_dir);
     var hbuf: [256]u8 = undefined;
     if (rt.cstr(&hbuf, home_dir)) |h| {
-        _ = sys.syscall3(260, @intFromPtr(h), uid, uid); // chown
+        _ = sys.syscall3(92, @intFromPtr(h), uid, uid); // chown
         _ = sys.syscall2(90, @intFromPtr(h), 0o700); // chmod
     }
     rt.out.print("Added {s} (uid {d}). Give them a password with: passwd {s}\n", .{ name, uid, name });
@@ -341,12 +302,6 @@ fn append(path: [*:0]const u8, line: []const u8) bool {
     return true;
 }
 
-fn appendLine(out: *std.ArrayList(u8), name: []const u8, hashed: []const u8) !void {
-    var line: [256]u8 = undefined;
-    const text = std.fmt.bufPrint(&line, "{s}:{s}:::::::\n", .{ name, hashed }) catch return error.TooLong;
-    try out.appendSlice(gpa, text);
-}
-
 fn passwd(who: ?[]const u8) u8 {
     const text = readFileOrEmpty(passwd_path);
     defer gpa.free(text);
@@ -361,6 +316,11 @@ fn passwd(who: ?[]const u8) u8 {
         rt.err.print("passwd: no such user: {s}\n", .{name});
         return 1;
     }
+    // Whoever walks up to a computer somebody left logged in shouldn't be able to take it over.
+    if (uid != 0 and !provePassword(name, "Current password: ")) {
+        rt.err.write("passwd: wrong password\n");
+        return 1;
+    }
     var first: [256]u8 = undefined;
     var again: [256]u8 = undefined;
     const a = askSecret("New password: ", &first) orelse return 1;
@@ -369,33 +329,14 @@ fn passwd(who: ?[]const u8) u8 {
         rt.err.write("passwd: they don't match\n");
         return 1;
     }
-    var salt_buf: [16]u8 = undefined;
-    var hash_buf: [128]u8 = undefined;
-    const hashed = sha.crypt(&hash_buf, a, makeSalt(&salt_buf), sha.default_rounds);
-
-    // Rewrite /etc/shadow with this person's line changed.
-    const shadow = readFileOrEmpty(shadow_path);
-    defer gpa.free(shadow);
-    var out = std.ArrayList(u8).empty;
-    defer out.deinit(gpa);
-    var replaced = false;
-    var lines = std.mem.splitScalar(u8, shadow, '\n');
-    while (lines.next()) |line| {
-        if (line.len == 0) continue;
-        const who_here = std.mem.sliceTo(line, ':');
-        if (std.mem.eql(u8, who_here, name)) {
-            appendLine(&out, name, hashed) catch return 1;
-            replaced = true;
-        } else {
-            out.appendSlice(gpa, line) catch return 1;
-            out.append(gpa, '\n') catch return 1;
-        }
-    }
-    if (!replaced) appendLine(&out, name, hashed) catch return 1;
-    file.write(shadow_path, out.items, 0o600) catch {
+    accounts.setPassword(name, a) catch {
         rt.err.write("passwd: can't write /etc/shadow\n");
         return 1;
     };
+    if (a.len == 0) {
+        rt.out.print("{s} has no password now: anyone can log in as them.\n", .{name});
+        return 0;
+    }
     rt.out.print("Password set for {s}.\n", .{name});
     return 0;
 }

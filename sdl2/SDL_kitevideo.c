@@ -1,5 +1,5 @@
 /*
-  KernelProject2's video driver for SDL 2: SDL windows are windows on /dev/window.
+  Kite's video driver for SDL 2: SDL windows are windows on /dev/window.
 
   SDL draws each window into memory (its "framebuffer" path, which its software renderer uses)
   and this sends the parts that changed to the window with the WINDOW_BLIT ioctl. Keys, the
@@ -28,7 +28,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-#define KP2VID_DRIVER_NAME "kernelproject2"
+#define KITEVID_DRIVER_NAME "kite"
 
 /* The kernel's window ioctls and events (kernel/src/console.rs, kernel/src/sys/fs.rs). */
 #define WINDOW_PIXELS 0x5701
@@ -48,14 +48,14 @@ enum
     EV_RAWKEY = 9
 };
 
-struct kp2_event
+struct kite_event
 {
     Uint32 kind;
     Sint32 x, y;
     Uint32 data;
 };
 
-struct kp2_blit
+struct kite_blit
 {
     Uint32 x, y, w, h, stride, pad;
     Uint64 pixels;
@@ -70,7 +70,7 @@ typedef struct
     /* What OpenGL draws into (see "OpenGL" below), and its size. */
     Uint32 *gl_pixels;
     int gl_w, gl_h;
-} KP2_Window;
+} KITE_Window;
 
 /* PC scancodes after an 0xE0 byte, as Linux key codes (the plain ones are the same numbers). */
 static int extended_to_linux(int code)
@@ -108,12 +108,12 @@ static SDL_Scancode to_sdl_scancode(int pc)
 
 /* ---- windows ---- */
 
-static int KP2_CreateWindow(_THIS, SDL_Window *window)
+static int KITE_CreateWindow(_THIS, SDL_Window *window)
 {
-    KP2_Window *data;
+    KITE_Window *data;
     Uint32 size[2];
 
-    data = (KP2_Window *)SDL_calloc(1, sizeof(*data));
+    data = (KITE_Window *)SDL_calloc(1, sizeof(*data));
     if (!data) {
         return SDL_OutOfMemory();
     }
@@ -139,17 +139,17 @@ static int KP2_CreateWindow(_THIS, SDL_Window *window)
     return 0;
 }
 
-static void KP2_SetWindowTitle(_THIS, SDL_Window *window)
+static void KITE_SetWindowTitle(_THIS, SDL_Window *window)
 {
-    KP2_Window *data = (KP2_Window *)window->driverdata;
+    KITE_Window *data = (KITE_Window *)window->driverdata;
     if (data && window->title) {
         ioctl(data->fd, WINDOW_TITLE, window->title);
     }
 }
 
-static void KP2_SetWindowSize(_THIS, SDL_Window *window)
+static void KITE_SetWindowSize(_THIS, SDL_Window *window)
 {
-    KP2_Window *data = (KP2_Window *)window->driverdata;
+    KITE_Window *data = (KITE_Window *)window->driverdata;
     Uint32 size[2];
     if (!data) {
         return;
@@ -162,11 +162,11 @@ static void KP2_SetWindowSize(_THIS, SDL_Window *window)
     }
 }
 
-/* "Fullscreen" is a window as big as a window can be (the display's size, see KP2_VideoInit):
+/* "Fullscreen" is a window as big as a window can be (the display's size, see KITE_VideoInit):
    there's no taking the screen from the desktop. Leaving it goes back to the size before. */
-static void KP2_SetWindowFullscreen(_THIS, SDL_Window *window, SDL_VideoDisplay *display, SDL_bool fullscreen)
+static void KITE_SetWindowFullscreen(_THIS, SDL_Window *window, SDL_VideoDisplay *display, SDL_bool fullscreen)
 {
-    KP2_Window *data = (KP2_Window *)window->driverdata;
+    KITE_Window *data = (KITE_Window *)window->driverdata;
     Uint32 size[2];
     if (!data) {
         return;
@@ -181,9 +181,9 @@ static void KP2_SetWindowFullscreen(_THIS, SDL_Window *window, SDL_VideoDisplay 
 
 static void forget_vulkan_window(SDL_Window *window);
 
-static void KP2_DestroyWindow(_THIS, SDL_Window *window)
+static void KITE_DestroyWindow(_THIS, SDL_Window *window)
 {
-    KP2_Window *data = (KP2_Window *)window->driverdata;
+    KITE_Window *data = (KITE_Window *)window->driverdata;
     forget_vulkan_window(window);
     if (data) {
         close(data->fd);
@@ -196,9 +196,9 @@ static void KP2_DestroyWindow(_THIS, SDL_Window *window)
 
 /* ---- drawing ---- */
 
-static int KP2_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *format, void **pixels, int *pitch)
+static int KITE_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *format, void **pixels, int *pitch)
 {
-    KP2_Window *data = (KP2_Window *)window->driverdata;
+    KITE_Window *data = (KITE_Window *)window->driverdata;
     int w, h;
 
     SDL_GetWindowSizeInPixels(window, &w, &h);
@@ -216,14 +216,14 @@ static int KP2_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *format
     return 0;
 }
 
-static int KP2_UpdateWindowFramebuffer(_THIS, SDL_Window *window, const SDL_Rect *rects, int numrects)
+static int KITE_UpdateWindowFramebuffer(_THIS, SDL_Window *window, const SDL_Rect *rects, int numrects)
 {
-    KP2_Window *data = (KP2_Window *)window->driverdata;
+    KITE_Window *data = (KITE_Window *)window->driverdata;
     int i;
 
     for (i = 0; i < numrects; i++) {
         SDL_Rect r = rects[i];
-        struct kp2_blit b;
+        struct kite_blit b;
         if (r.x < 0) { r.w += r.x; r.x = 0; }
         if (r.y < 0) { r.h += r.y; r.y = 0; }
         if (r.x + r.w > data->w) { r.w = data->w - r.x; }
@@ -243,9 +243,9 @@ static int KP2_UpdateWindowFramebuffer(_THIS, SDL_Window *window, const SDL_Rect
     return 0;
 }
 
-static void KP2_DestroyWindowFramebuffer(_THIS, SDL_Window *window)
+static void KITE_DestroyWindowFramebuffer(_THIS, SDL_Window *window)
 {
-    KP2_Window *data = (KP2_Window *)window->driverdata;
+    KITE_Window *data = (KITE_Window *)window->driverdata;
     if (data) {
         SDL_free(data->pixels);
         data->pixels = NULL;
@@ -263,7 +263,7 @@ static Uint8 to_sdl_button(Uint32 button)
     }
 }
 
-static void KP2_HandleEvent(SDL_Window *window, const struct kp2_event *e)
+static void KITE_HandleEvent(SDL_Window *window, const struct kite_event *e)
 {
     switch (e->kind) {
     case EV_MOTION:
@@ -310,13 +310,13 @@ static void KP2_HandleEvent(SDL_Window *window, const struct kp2_event *e)
     }
 }
 
-static void KP2_PumpEvents(_THIS)
+static void KITE_PumpEvents(_THIS)
 {
     SDL_Window *window;
 
     for (window = _this->windows; window; window = window->next) {
-        KP2_Window *data = (KP2_Window *)window->driverdata;
-        struct kp2_event events[32];
+        KITE_Window *data = (KITE_Window *)window->driverdata;
+        struct kite_event events[32];
         ssize_t n;
         if (!data || data->closed) {
             continue;
@@ -326,7 +326,7 @@ static void KP2_PumpEvents(_THIS)
             if (n > 0) {
                 ssize_t i;
                 for (i = 0; i < n / (ssize_t)sizeof(events[0]); i++) {
-                    KP2_HandleEvent(window, &events[i]);
+                    KITE_HandleEvent(window, &events[i]);
                 }
                 continue;
             }
@@ -361,7 +361,7 @@ typedef void (*OSMESAproc)(void);
 #define OSMESA_COMPAT_PROFILE 0x35
 #define OSMESA_CONTEXT_MAJOR_VERSION 0x36
 #define OSMESA_CONTEXT_MINOR_VERSION 0x37
-#define KP2_GL_UNSIGNED_BYTE 0x1401
+#define KITE_GL_UNSIGNED_BYTE 0x1401
 
 static struct
 {
@@ -375,7 +375,7 @@ static struct
     int swap_interval;
 } osmesa;
 
-static int KP2_GL_LoadLibrary(_THIS, const char *path)
+static int KITE_GL_LoadLibrary(_THIS, const char *path)
 {
     if (!path) {
         path = SDL_getenv("SDL_OPENGL_LIBRARY");
@@ -403,13 +403,13 @@ static int KP2_GL_LoadLibrary(_THIS, const char *path)
     return 0;
 }
 
-static void *KP2_GL_GetProcAddress(_THIS, const char *proc)
+static void *KITE_GL_GetProcAddress(_THIS, const char *proc)
 {
     void *p = (void *)osmesa.GetProcAddress(proc);
     return p ? p : SDL_LoadFunction(osmesa.lib, proc);
 }
 
-static void KP2_GL_UnloadLibrary(_THIS)
+static void KITE_GL_UnloadLibrary(_THIS)
 {
     if (osmesa.lib) {
         SDL_UnloadObject(osmesa.lib);
@@ -420,7 +420,7 @@ static void KP2_GL_UnloadLibrary(_THIS)
 /* Binds a context to the window's buffer, (re)making the buffer at the window's size. */
 static int bind_window(SDL_Window *window, OSMesaContext ctx)
 {
-    KP2_Window *data = (KP2_Window *)window->driverdata;
+    KITE_Window *data = (KITE_Window *)window->driverdata;
     if (!data->gl_pixels || data->gl_w != window->w || data->gl_h != window->h) {
         SDL_free(data->gl_pixels);
         data->gl_pixels = (Uint32 *)SDL_calloc((size_t)window->w * window->h, sizeof(Uint32));
@@ -430,14 +430,14 @@ static int bind_window(SDL_Window *window, OSMesaContext ctx)
         data->gl_w = window->w;
         data->gl_h = window->h;
     }
-    if (!osmesa.MakeCurrent(ctx, data->gl_pixels, KP2_GL_UNSIGNED_BYTE, data->gl_w, data->gl_h)) {
+    if (!osmesa.MakeCurrent(ctx, data->gl_pixels, KITE_GL_UNSIGNED_BYTE, data->gl_w, data->gl_h)) {
         return SDL_SetError("OSMesaMakeCurrent failed");
     }
     osmesa.PixelStore(OSMESA_Y_UP, 0); /* the first row is the top one, as on the screen */
     return 0;
 }
 
-static SDL_GLContext KP2_GL_CreateContext(_THIS, SDL_Window *window)
+static SDL_GLContext KITE_GL_CreateContext(_THIS, SDL_Window *window)
 {
     int attribs[20], n = 0;
     OSMesaContext ctx;
@@ -472,7 +472,7 @@ static SDL_GLContext KP2_GL_CreateContext(_THIS, SDL_Window *window)
     return (SDL_GLContext)ctx;
 }
 
-static int KP2_GL_MakeCurrent(_THIS, SDL_Window *window, SDL_GLContext context)
+static int KITE_GL_MakeCurrent(_THIS, SDL_Window *window, SDL_GLContext context)
 {
     if (!context || !window) {
         return 0; /* nothing to unbind from: the next context made current replaces it */
@@ -480,10 +480,10 @@ static int KP2_GL_MakeCurrent(_THIS, SDL_Window *window, SDL_GLContext context)
     return bind_window(window, (OSMesaContext)context);
 }
 
-static int KP2_GL_SwapWindow(_THIS, SDL_Window *window)
+static int KITE_GL_SwapWindow(_THIS, SDL_Window *window)
 {
-    KP2_Window *data = (KP2_Window *)window->driverdata;
-    struct kp2_blit b;
+    KITE_Window *data = (KITE_Window *)window->driverdata;
+    struct kite_blit b;
     SDL_GLContext current = SDL_GL_GetCurrentContext();
 
     if (!data->gl_pixels) {
@@ -505,18 +505,18 @@ static int KP2_GL_SwapWindow(_THIS, SDL_Window *window)
     return 0;
 }
 
-static int KP2_GL_SetSwapInterval(_THIS, int interval)
+static int KITE_GL_SetSwapInterval(_THIS, int interval)
 {
     osmesa.swap_interval = interval;
     return 0;
 }
 
-static int KP2_GL_GetSwapInterval(_THIS)
+static int KITE_GL_GetSwapInterval(_THIS)
 {
     return osmesa.swap_interval;
 }
 
-static void KP2_GL_DeleteContext(_THIS, SDL_GLContext context)
+static void KITE_GL_DeleteContext(_THIS, SDL_GLContext context)
 {
     if (context) {
         osmesa.DestroyContext((OSMesaContext)context);
@@ -526,9 +526,9 @@ static void KP2_GL_DeleteContext(_THIS, SDL_GLContext context)
 /* ---- Vulkan ----
 
    Vulkan is Mesa's lavapipe (also in the "mesa" package), which can't show anything itself
-   here: SDL's windows get "headless" surfaces, and the VK_LAYER_KP2_present layer (in the same
+   here: SDL's windows get "headless" surfaces, and the VK_LAYER_KITE_present layer (in the same
    package) copies each presented picture into the window, which it finds by asking
-   KP2_VulkanSurfaceWindow. */
+   KITE_VulkanSurfaceWindow. */
 
 #ifdef SDL_VIDEO_VULKAN
 #include "../SDL_vulkan_internal.h"
@@ -541,19 +541,19 @@ static struct
 
 /* For the present layer: the /dev/window file descriptor of the window a surface was made for,
    or -1. */
-__attribute__((visibility("default"))) int KP2_VulkanSurfaceWindow(Uint64 surface)
+__attribute__((visibility("default"))) int KITE_VulkanSurfaceWindow(Uint64 surface)
 {
     int i;
     for (i = 0; i < (int)SDL_arraysize(vk_surfaces); i++) {
         if (vk_surfaces[i].window && (Uint64)vk_surfaces[i].surface == surface) {
-            KP2_Window *data = (KP2_Window *)vk_surfaces[i].window->driverdata;
+            KITE_Window *data = (KITE_Window *)vk_surfaces[i].window->driverdata;
             return data ? data->fd : -1;
         }
     }
     return -1;
 }
 
-static int KP2_Vulkan_LoadLibrary(_THIS, const char *path)
+static int KITE_Vulkan_LoadLibrary(_THIS, const char *path)
 {
     VkExtensionProperties *extensions;
     Uint32 i, count = 0;
@@ -607,7 +607,7 @@ fail:
     return -1;
 }
 
-static void KP2_Vulkan_UnloadLibrary(_THIS)
+static void KITE_Vulkan_UnloadLibrary(_THIS)
 {
     if (_this->vulkan_config.loader_handle) {
         SDL_UnloadObject(_this->vulkan_config.loader_handle);
@@ -615,7 +615,7 @@ static void KP2_Vulkan_UnloadLibrary(_THIS)
     }
 }
 
-static SDL_bool KP2_Vulkan_GetInstanceExtensions(_THIS, SDL_Window *window, unsigned *count, const char **names)
+static SDL_bool KITE_Vulkan_GetInstanceExtensions(_THIS, SDL_Window *window, unsigned *count, const char **names)
 {
     static const char *const needed[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME };
     if (!_this->vulkan_config.loader_handle) {
@@ -625,7 +625,7 @@ static SDL_bool KP2_Vulkan_GetInstanceExtensions(_THIS, SDL_Window *window, unsi
     return SDL_Vulkan_GetInstanceExtensions_Helper(count, names, SDL_arraysize(needed), needed);
 }
 
-static SDL_bool KP2_Vulkan_CreateSurface(_THIS, SDL_Window *window, VkInstance instance, VkSurfaceKHR *surface)
+static SDL_bool KITE_Vulkan_CreateSurface(_THIS, SDL_Window *window, VkInstance instance, VkSurfaceKHR *surface)
 {
     PFN_vkGetInstanceProcAddr gipa = (PFN_vkGetInstanceProcAddr)_this->vulkan_config.vkGetInstanceProcAddr;
     PFN_vkCreateHeadlessSurfaceEXT create;
@@ -657,7 +657,7 @@ static SDL_bool KP2_Vulkan_CreateSurface(_THIS, SDL_Window *window, VkInstance i
     return SDL_TRUE;
 }
 
-static void KP2_Vulkan_GetDrawableSize(_THIS, SDL_Window *window, int *w, int *h)
+static void KITE_Vulkan_GetDrawableSize(_THIS, SDL_Window *window, int *w, int *h)
 {
     SDL_GetWindowSize(window, w, h);
 }
@@ -679,7 +679,7 @@ static void forget_vulkan_window(SDL_Window *window)
 
 /* ---- the driver ---- */
 
-static int KP2_VideoInit(_THIS)
+static int KITE_VideoInit(_THIS)
 {
     SDL_DisplayMode mode;
     Uint32 size[2] = { 65535, 65535 };
@@ -713,20 +713,20 @@ static int KP2_VideoInit(_THIS)
     return 0;
 }
 
-static void KP2_VideoQuit(_THIS)
+static void KITE_VideoQuit(_THIS)
 {
 }
 
-static void KP2_DeleteDevice(SDL_VideoDevice *device)
+static void KITE_DeleteDevice(SDL_VideoDevice *device)
 {
     SDL_free(device);
 }
 
-static SDL_VideoDevice *KP2_CreateDevice(void)
+static SDL_VideoDevice *KITE_CreateDevice(void)
 {
     SDL_VideoDevice *device;
 
-    /* Only on KernelProject2, where there's a /dev/window to open. */
+    /* Only on Kite, where there's a /dev/window to open. */
     if (access("/dev/window", R_OK | W_OK) != 0) {
         return NULL;
     }
@@ -735,40 +735,40 @@ static SDL_VideoDevice *KP2_CreateDevice(void)
         SDL_OutOfMemory();
         return NULL;
     }
-    device->VideoInit = KP2_VideoInit;
-    device->VideoQuit = KP2_VideoQuit;
-    device->PumpEvents = KP2_PumpEvents;
-    device->CreateSDLWindow = KP2_CreateWindow;
-    device->SetWindowTitle = KP2_SetWindowTitle;
-    device->SetWindowSize = KP2_SetWindowSize;
-    device->SetWindowFullscreen = KP2_SetWindowFullscreen;
-    device->DestroyWindow = KP2_DestroyWindow;
-    device->CreateWindowFramebuffer = KP2_CreateWindowFramebuffer;
-    device->UpdateWindowFramebuffer = KP2_UpdateWindowFramebuffer;
-    device->DestroyWindowFramebuffer = KP2_DestroyWindowFramebuffer;
-    device->GL_LoadLibrary = KP2_GL_LoadLibrary;
-    device->GL_GetProcAddress = KP2_GL_GetProcAddress;
-    device->GL_UnloadLibrary = KP2_GL_UnloadLibrary;
-    device->GL_CreateContext = KP2_GL_CreateContext;
-    device->GL_MakeCurrent = KP2_GL_MakeCurrent;
-    device->GL_SwapWindow = KP2_GL_SwapWindow;
-    device->GL_SetSwapInterval = KP2_GL_SetSwapInterval;
-    device->GL_GetSwapInterval = KP2_GL_GetSwapInterval;
-    device->GL_DeleteContext = KP2_GL_DeleteContext;
+    device->VideoInit = KITE_VideoInit;
+    device->VideoQuit = KITE_VideoQuit;
+    device->PumpEvents = KITE_PumpEvents;
+    device->CreateSDLWindow = KITE_CreateWindow;
+    device->SetWindowTitle = KITE_SetWindowTitle;
+    device->SetWindowSize = KITE_SetWindowSize;
+    device->SetWindowFullscreen = KITE_SetWindowFullscreen;
+    device->DestroyWindow = KITE_DestroyWindow;
+    device->CreateWindowFramebuffer = KITE_CreateWindowFramebuffer;
+    device->UpdateWindowFramebuffer = KITE_UpdateWindowFramebuffer;
+    device->DestroyWindowFramebuffer = KITE_DestroyWindowFramebuffer;
+    device->GL_LoadLibrary = KITE_GL_LoadLibrary;
+    device->GL_GetProcAddress = KITE_GL_GetProcAddress;
+    device->GL_UnloadLibrary = KITE_GL_UnloadLibrary;
+    device->GL_CreateContext = KITE_GL_CreateContext;
+    device->GL_MakeCurrent = KITE_GL_MakeCurrent;
+    device->GL_SwapWindow = KITE_GL_SwapWindow;
+    device->GL_SetSwapInterval = KITE_GL_SetSwapInterval;
+    device->GL_GetSwapInterval = KITE_GL_GetSwapInterval;
+    device->GL_DeleteContext = KITE_GL_DeleteContext;
 #ifdef SDL_VIDEO_VULKAN
-    device->Vulkan_LoadLibrary = KP2_Vulkan_LoadLibrary;
-    device->Vulkan_UnloadLibrary = KP2_Vulkan_UnloadLibrary;
-    device->Vulkan_GetInstanceExtensions = KP2_Vulkan_GetInstanceExtensions;
-    device->Vulkan_CreateSurface = KP2_Vulkan_CreateSurface;
-    device->Vulkan_GetDrawableSize = KP2_Vulkan_GetDrawableSize;
+    device->Vulkan_LoadLibrary = KITE_Vulkan_LoadLibrary;
+    device->Vulkan_UnloadLibrary = KITE_Vulkan_UnloadLibrary;
+    device->Vulkan_GetInstanceExtensions = KITE_Vulkan_GetInstanceExtensions;
+    device->Vulkan_CreateSurface = KITE_Vulkan_CreateSurface;
+    device->Vulkan_GetDrawableSize = KITE_Vulkan_GetDrawableSize;
 #endif
-    device->free = KP2_DeleteDevice;
+    device->free = KITE_DeleteDevice;
     return device;
 }
 
-VideoBootStrap KP2_bootstrap = {
-    KP2VID_DRIVER_NAME, "KernelProject2 windows (/dev/window)",
-    KP2_CreateDevice,
+VideoBootStrap KITE_bootstrap = {
+    KITEVID_DRIVER_NAME, "Kite windows (/dev/window)",
+    KITE_CreateDevice,
     NULL /* no ShowMessageBox */
 };
 

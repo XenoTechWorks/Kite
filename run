@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Boots out/kernelproject2.iso in QEMU. The screen opens in a QEMU window; the serial log (kernel
+# Boots out/kite.iso in QEMU. The screen opens in a QEMU window; the serial log (kernel
 # messages + a second terminal) goes to out/serial.log (or this terminal with SERIAL=stdio).
 #
 #   ./run.sh                     window, straight to the desktop (Vela)
@@ -12,11 +12,11 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")" && pwd)"
-arch="${KP2_ARCH:-x86_64}"
+arch="${KITE_ARCH:-x86_64}"
 # DISPLAY_BACKEND=gtk (default), sdl, or anything QEMU's -display takes:
 # DISPLAY_BACKEND=gtk,gl=on ./run.sh
 display=(-display "${DISPLAY_BACKEND:-gtk}")
-boot=(-cdrom "$root/out/kernelproject2.iso")
+boot=(-cdrom "$root/out/kite.iso")
 disk=()
 text=0
 if [[ -f "$root/out/disk.img" ]]; then
@@ -25,7 +25,7 @@ fi
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --text)
-            display=(-display none -fw_cfg name=opt/kernelproject2/cmdline,string=text)
+            display=(-display none -fw_cfg name=opt/kite/cmdline,string=text)
             text=1
             shift ;;
         --installed)
@@ -48,7 +48,7 @@ if [[ "$arch" == "aarch64" ]]; then
         exit 1
     fi
     if [[ ! -d "$root/out/arm" ]]; then
-        echo "Run: KP2_ARCH=aarch64 ./build.sh" >&2
+        echo "Run: KITE_ARCH=aarch64 ./build.sh" >&2
         exit 1
     fi
     arm_args=()

@@ -1,4 +1,4 @@
-//! KernelProject2: a kernel that runs Linux programs as they are, by speaking Linux's system call
+//! Kite: a kernel that runs Linux programs as they are, by speaking Linux's system call
 //! language. This file brings the machine up and starts the first program.
 
 #![no_std]
@@ -51,7 +51,7 @@ use arch::{gdt, idt, irq};
 use arch::serial;
 use core::fmt::Write;
 use limine::{BaseRevision, RequestsEndMarker, RequestsStartMarker};
-use limine::request::{ExecutableCmdlineRequest, ExecutableFileRequest, FramebufferRequest, HhdmRequest, MemmapRequest, ModulesRequest, MpRequest, SmbiosRequest};
+use limine::request::{ExecutableCmdlineRequest, ExecutableFileRequest, FramebufferRequest, HhdmRequest, MemmapRequest, ModulesRequest, MpRequest, RsdpRequest, SmbiosRequest};
 
 // What we ask Limine for. It fills in the responses before jumping to kmain.
 #[used]
@@ -75,6 +75,9 @@ static MODULES: ModulesRequest = ModulesRequest::new();
 #[used]
 #[unsafe(link_section = ".limine_requests")]
 static SMBIOS: SmbiosRequest = SmbiosRequest::new();
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+static RSDP: RsdpRequest = RsdpRequest::new();
 #[used]
 #[unsafe(link_section = ".limine_requests")]
 static CMDLINE: ExecutableCmdlineRequest = ExecutableCmdlineRequest::new();
@@ -134,7 +137,7 @@ fn announce(text: &str) {
 #[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
     serial::init();
-    log!("KernelProject2 {VERSION} starting");
+    log!("Kite {VERSION} starting");
     if !BASE_REVISION.is_supported() {
         log!("the bootloader doesn't support Limine base revision {}", BaseRevision::MAX_SUPPORTED);
         arch::cpu::halt_forever();
@@ -154,11 +157,11 @@ extern "C" fn kmain() -> ! {
         console::init(fb);
     }
     boot::set_cmdline(CMDLINE.response().map_or("", |r| r.cmdline()));
-    announce(&alloc::format!("\x1b[1;36mKernelProject2\x1b[0m {VERSION}\n\n"));
+    announce(&alloc::format!("\x1b[1;36mKite\x1b[0m {VERSION}\n\n"));
     // On the way to the desktop, the splash (the messages are written under it); with `text`,
     // just the messages.
     if !boot::option("text") {
-        console::splash_begin(14);
+        console::splash_begin(15);
     }
     // From here on, each step says how it went, the way Linux distributions do.
     if !boot::cmdline().is_empty() {
@@ -187,6 +190,11 @@ extern "C" fn kmain() -> ! {
         None => boot::warn("Machine: unknown (no SMBIOS tables)"),
     }
     fs::sysfs::init(&dmi);
+    // (The bootloader gives the RSDP's address in the direct map.)
+    match RSDP.response().is_some_and(|r| arch::power::init((r.address as u64).wrapping_sub(hhdm))) {
+        true => boot::ok("Power: ACPI (restart and shut down)"),
+        false => boot::warn("Power: no usable ACPI tables; the machine can't switch itself off"),
+    }
     match MODULES.response().and_then(|r| r.modules().iter().find(|m| m.cmdline() == "initramfs").copied()) {
         Some(module) => {
             let count = fs::cpio::unpack(module.data());
@@ -284,7 +292,7 @@ extern "C" fn kmain() -> ! {
     arch::mmu::init_early();
     serial::init();
 
-    log!("KernelProject2 {VERSION} starting on aarch64 at EL{}", arch::cpu::current_el());
+    log!("Kite {VERSION} starting on aarch64 at EL{}", arch::cpu::current_el());
     let (free, total) = mm::frame::stats();
     ok(&alloc::format!("Memory: {} MiB free of {} MiB", free * 4 / 1024, total * 4 / 1024));
     ok(&alloc::format!("HHDM: physical memory at {:#x}", hhdm));

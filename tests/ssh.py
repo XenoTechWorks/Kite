@@ -6,7 +6,7 @@ a command run on the server, an interactive login (the terminal in raw mode, typ
 way and the remote shell's output the other), files copied both ways with scp, and ssh-agent
 holding the key (over a Unix socket). The server is Ubuntu's sshd, run as you, on a spare port,
 with its own keys and settings in a temporary folder. If this machine has no sshd, the
-openssh-server package is downloaded and unpacked into ~/.cache/kernelproject2/sshd (nothing is
+openssh-server package is downloaded and unpacked into ~/.cache/kite/sshd (nothing is
 installed).
 
 Into the guest, sshd running inside it (its unprivileged half in a chroot), from this machine's
@@ -40,7 +40,7 @@ def find_sshd():
     """(sshd's path, the library folder it needs, or None)."""
     if os.path.exists("/usr/sbin/sshd"):
         return "/usr/sbin/sshd", None
-    cache = os.path.expanduser("~/.cache/kernelproject2/sshd")
+    cache = os.path.expanduser("~/.cache/kite/sshd")
     root, libs = os.path.join(cache, "root"), os.path.join(cache, "root/usr/lib/x86_64-linux-gnu")
     if not (os.path.exists(os.path.join(root, "usr/sbin/sshd")) and os.path.exists(os.path.join(libs, "libwrap.so.0"))):
         os.makedirs(cache, exist_ok=True)
@@ -71,7 +71,7 @@ def wait_for(m, pattern, start, timeout=30):
 
 
 # ---- the server, on this machine ----
-work = tempfile.mkdtemp(prefix="kp2-ssh-")
+work = tempfile.mkdtemp(prefix="kite-ssh-")
 sshd, libs = find_sshd()
 subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{work}/host_key"], check=True)
 port = free_port()
@@ -129,7 +129,7 @@ try:
 
         # scp, both ways (over SFTP, scp's default now).
         out = m.run(f"scp -P {port} /etc/hostname {user}@10.0.2.2:{work}/from-guest", timeout=60)
-        sent = os.path.exists(f"{work}/from-guest") and open(f"{work}/from-guest").read().strip() == "kernelproject2"
+        sent = os.path.exists(f"{work}/from-guest") and open(f"{work}/from-guest").read().strip() == "kite"
         check("scp copies a file to the server", sent, out)
         payload = "".join(f"line {i}\n" for i in range(2000))
         open(f"{work}/to-guest", "w").write(payload)
@@ -157,7 +157,7 @@ try:
                    "-o", "ConnectTimeout=30", "-o", "IdentitiesOnly=yes"]
         into = ["ssh", "-p", str(inward)] + options + ["root@127.0.0.1"]
         r = subprocess.run(into + ["uname -n"], capture_output=True, text=True, timeout=120)
-        check("sshd inside: a command run from this machine", r.stdout.strip() == "kernelproject2", r.stderr[-400:])
+        check("sshd inside: a command run from this machine", r.stdout.strip() == "kite", r.stderr[-400:])
         r = subprocess.run(into[:1] + ["-tt"] + into[1:], input="echo $TERM in a terminal\nexit\n", capture_output=True,
                            text=True, timeout=120, env=dict(os.environ, TERM="xterm-256color"))
         check("...an interactive login, on a pseudo-terminal", "xterm-256color in a terminal" in r.stdout,

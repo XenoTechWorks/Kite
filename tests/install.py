@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The installer: puts KernelProject2 on a blank second disk, then boots that disk on its own
+"""The installer: puts Kite on a blank second disk, then boots that disk on its own
 with UEFI firmware (no ISO).
 
 - `install --list` sees both disks, and won't offer the one /root is on;
@@ -40,7 +40,7 @@ try:
               and "/dev/vda" in listed and "can't install here" in listed, listed)
         refused = m.run("install --yes /dev/vda")
         check("it won't install over the disk /root is on", refused is not None and "/root is on" in refused, refused)
-        # Without arguments it's a window (here over the console, as from Vela's star menu).
+        # Without arguments it's a window (here over the console, as from Lumen's Apps menu).
         before = os.path.join(tmp, "before.png")
         m.screenshot(before)
         m.run("install &")
@@ -58,7 +58,7 @@ try:
     table = subprocess.run(["sgdisk", "-p", target], capture_output=True, text=True).stdout
     parts = re.findall(r"^\s+(\d+)\s+(\d+)\s+(\d+)\s+.*?\s+(EF00|8300)\s+(.*)$", table, re.M)
     check("sgdisk reads a GPT with the EFI system partition and home", [p[3] for p in parts] == ["EF00", "8300"]
-          and parts[1][4].strip() == "KernelProject2 home", table)
+          and parts[1][4].strip() == "Kite home", table)
     verify = subprocess.run(["sgdisk", "-v", target], capture_output=True, text=True).stdout
     check("sgdisk finds no problems", "No problems found" in verify, verify)
     if len(parts) == 2:
@@ -85,6 +85,7 @@ try:
     # Boot it: UEFI firmware, the installed disk alone.
     with Machine(uefi_disk=target) as m:
         log = m.text()
+        check("Kite's bootloader starts it", "[boot] starting Kite" in log, log[:600])
         check("it boots from the disk with UEFI", "Started /sbin/init (pid 1)" in log, log[-2000:])
         check("/root is the home partition", "Mounted /root (ext2 on /dev/vda2)" in log, log[-2000:])
         m.run("echo kept > /root/note.txt")

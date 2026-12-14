@@ -6,8 +6,8 @@
 //! the program draws itself (after the WINDOW_PIXELS ioctl), which is what graphical apps use.
 //! Windows are dragged by their header with the mouse and resized by their edges; clicking one raises it and gives it the keyboard. Their buttons close, maximize and minimize them.
 //!
-//! A desktop (Vela) gives some of its windows a role (WINDOW_ROLE): its wallpaper is a frameless
-//! window under all the others, its bar and dock are panels over them, and its menus are popups.
+//! A desktop (Lumen) gives some of its windows a role (WINDOW_ROLE): its wallpaper is a frameless
+//! window under all the others, a bar or a dock is a panel over them, and its menus are popups.
 //! Panels keep normal windows out of the strip of screen they sit on (the work area), and a desktop
 //! can list the normal windows and bring one forward or minimize it (its taskbar). Without one the
 //! command line stays underneath.
@@ -119,11 +119,14 @@ pub enum Role {
     Popup,
     /// Frameless, over everything, but never takes the keyboard or room (a tooltip).
     Tooltip,
+    /// Frameless, the whole screen, over everything else there is or will be, and while it's
+    /// there nothing else gets the keyboard or the pointer (a locked screen). Root only.
+    Lock,
 }
 
 impl Role {
     pub fn from(n: u32) -> Option<Role> {
-        [Role::Normal, Role::Desktop, Role::Panel, Role::Popup, Role::Tooltip].get(n as usize).copied()
+        [Role::Normal, Role::Desktop, Role::Panel, Role::Popup, Role::Tooltip, Role::Lock].get(n as usize).copied()
     }
 }
 
@@ -236,13 +239,14 @@ impl View {
     fn corner(&self) -> i32 {
         if self.framed() { RADIUS } else { self.radius }
     }
-    /// Bottom to top: the desktop, normal windows, panels, popups.
+    /// Bottom to top: the desktop, normal windows, panels, popups, a locked screen.
     fn layer(&self) -> u8 {
         match self.role {
             Role::Desktop => 0,
             Role::Normal => 1,
             Role::Panel => 2,
             Role::Popup | Role::Tooltip => 3,
+            Role::Lock => 4,
         }
     }
     /// On the screen now: it has drawn something and isn't minimized.
@@ -547,14 +551,14 @@ pub fn window_set_role(id: u32, role: Role, x: i32, y: i32, w: i32, h: i32, radi
     view.restore = None;
     view.minimized = false;
     let (sw, sh) = (screen.width as i32, screen.height as i32);
-    let (x, y, w, h) = if role == Role::Desktop { (0, 0, sw, sh) } else { (x, y, w, h) };
+    let (x, y, w, h) = if matches!(role, Role::Desktop | Role::Lock) { (0, 0, sw, sh) } else { (x, y, w, h) };
     (view.x, view.y) = (x.clamp(0, sw - 16), y.clamp(0, sh - 16));
     let i = screen.insert(view);
     screen.resize_view(i, w.clamp(16, sw), h.clamp(16, sh));
     if was_shown {
         screen.show(old);
     }
-    if role == Role::Popup {
+    if matches!(role, Role::Popup | Role::Lock) {
         screen.set_focus(Some(id));
     }
     screen.windows_changed();
@@ -752,7 +756,7 @@ impl Screen {
     /// desktop.
     fn fallback_focus(&self) -> Option<u32> {
         let normal = self.views.iter().rev().find(|v| v.shown() && v.framed());
-        normal.or_else(|| self.views.iter().find(|v| v.shown() && v.role == Role::Desktop)).map(|v| v.window.id)
+        normal.or_else(|| self.views.iter().rev().find(|v| v.shown() && v.role == Role::Desktop)).map(|v| v.window.id)
     }
 
     fn minimize(&mut self, i: usize) {
@@ -820,6 +824,11 @@ impl Screen {
     }
 
     fn set_focus(&mut self, focus: Option<u32>) {
+        // A locked screen keeps the keyboard. And with a desktop up, it never goes to the console
+        // underneath, which can't be seen: there's a shell on it.
+        let lock = self.views.iter().rev().find(|v| v.role == Role::Lock).map(|v| v.window.id);
+        let desktop = || self.views.iter().rev().find(|v| v.shown() && v.role == Role::Desktop).map(|v| v.window.id);
+        let focus = lock.or(focus).or_else(desktop);
         let old = core::mem::replace(&mut self.focus, focus);
         if old == focus {
             return;
@@ -1272,6 +1281,10 @@ impl Screen {
         let (id, framed, role) = (view.window.id, view.framed(), view.role);
         if first && role == Role::Desktop {
             self.end_splash();
+            // The keyboard is the desktop's now, not the console's, unless a window has it.
+            if !self.focused().is_some_and(|v| v.framed()) {
+                self.set_focus(Some(id));
+            }
         }
         self.show(shown);
         if first {

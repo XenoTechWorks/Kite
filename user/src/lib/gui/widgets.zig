@@ -111,6 +111,9 @@ pub const Label = struct {
 
 pub const Button = struct { label: []const u8, on_click: ?Callback, suggested: bool };
 
+/// What a password looks like.
+const dots: [256][3]u8 = @splat("•".*);
+
 pub const Entry = struct {
     buf: [256]u8 = undefined,
     len: usize = 0,
@@ -122,6 +125,13 @@ pub const Entry = struct {
     anchor: ?usize = null,
     placeholder: []const u8,
     on_activate: ?Callback = null,
+    /// A password: shown as dots, and it can't be copied.
+    secret: bool = false,
+
+    /// Its first `n` bytes as they're shown.
+    fn shown(e: *const Entry, n: usize) []const u8 {
+        return if (e.secret) std.mem.sliceAsBytes(dots[0..n]) else e.buf[0..n];
+    }
 
     pub fn text(e: *const Entry) []const u8 {
         return e.buf[0..e.len];
@@ -260,6 +270,13 @@ pub const App = struct {
     }
 
     /// An on/off switch.
+    /// An entry for a password.
+    pub fn secretEntry(app: *App, placeholder: []const u8) *Widget {
+        const w = app.entry(placeholder);
+        w.kind.entry.secret = true;
+        return w;
+    }
+
     pub fn toggle(app: *App, on: bool, on_change: ?Callback) *Widget {
         return app.new(.{ .alignment = .start, .kind = .{ .toggle = .{ .on = on, .on_change = on_change } } });
     }
@@ -560,7 +577,7 @@ pub const App = struct {
         var i: usize = 0;
         while (i <= e.len) : (i += 1) {
             if (i < e.len and e.buf[i] & 0xC0 == 0x80) continue; // inside a character
-            const d = @abs(canvas_mod.measure(app.font, theme.text_size, e.buf[0..i]) - want);
+            const d = @abs(canvas_mod.measure(app.font, theme.text_size, e.shown(i)) - want);
             if (d < best) {
                 best = d;
                 pos = i;
@@ -718,7 +735,7 @@ pub const App = struct {
                 c.roundRect(r, theme.radius, theme.field);
                 if (focused) c.roundRectOutline(r, theme.radius, 2, theme.accent) else c.roundRectOutline(r, theme.radius, 1, theme.field_border);
                 const inner = Rect{ .x = r.x + 10, .y = r.y, .w = r.w - 20, .h = r.h };
-                const cursor_x = canvas_mod.measure(app.font, theme.text_size, e.buf[0..e.cursor]);
+                const cursor_x = canvas_mod.measure(app.font, theme.text_size, e.shown(e.cursor));
                 const room: f32 = @floatFromInt(inner.w - 2);
                 if (cursor_x - e.scroll > room) e.scroll = cursor_x - room;
                 if (cursor_x < e.scroll) e.scroll = cursor_x;
@@ -726,14 +743,14 @@ pub const App = struct {
                 c.clip = inner.intersect(saved);
                 const x0 = @as(f32, @floatFromInt(inner.x)) - e.scroll;
                 if (e.selection()) |sel| if (focused) {
-                    const a = x0 + canvas_mod.measure(app.font, theme.text_size, e.buf[0..sel[0]]);
-                    const z = x0 + canvas_mod.measure(app.font, theme.text_size, e.buf[0..sel[1]]);
+                    const a = x0 + canvas_mod.measure(app.font, theme.text_size, e.shown(sel[0]));
+                    const z = x0 + canvas_mod.measure(app.font, theme.text_size, e.shown(sel[1]));
                     c.rect(.{ .x = @intFromFloat(@round(a)), .y = r.y + 7, .w = @intFromFloat(@round(z - a)), .h = r.h - 14 }, theme.selection);
                 };
                 if (e.len == 0 and !focused) {
                     _ = c.text(app.font, theme.text_size, @floatFromInt(inner.x), app.baseline(r), e.placeholder, theme.dim);
                 } else {
-                    _ = c.text(app.font, theme.text_size, x0, app.baseline(r), e.text(), theme.text);
+                    _ = c.text(app.font, theme.text_size, x0, app.baseline(r), e.shown(e.len), theme.text);
                 }
                 if (focused) {
                     const cx: i32 = @intFromFloat(@round(x0 + cursor_x));
@@ -953,7 +970,7 @@ fn editEntry(app: *App, e: *Entry, k: win.Key) void {
                 e.anchor = 0;
                 e.cursor = e.len;
             },
-            'c', 'x' => if (e.selection()) |sel| {
+            'c', 'x' => if (e.secret) {} else if (e.selection()) |sel| {
                 textbuf.copyToClipboard(e.buf[sel[0]..sel[1]]);
                 if (k.code == 'x') _ = e.deleteSelection();
             },

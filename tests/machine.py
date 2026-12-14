@@ -1,4 +1,4 @@
-"""Drives KernelProject2 in QEMU over its serial port: boot, type a command, wait for the shell's
+"""Drives Kite in QEMU over its serial port: boot, type a command, wait for the shell's
 prompt to come back, and hand back exactly what that command printed."""
 
 import os
@@ -17,18 +17,29 @@ ANSI = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")
 PROMPT = re.compile(rb"[A-Za-z0-9_.-]+:[^\r\n]*[#$] $")
 
 
+def ovmf():
+    """UEFI firmware for QEMU, where distributions put it (or $OVMF)."""
+    places = [os.environ.get("OVMF", ""), "/usr/share/ovmf/OVMF.fd", "/usr/share/edk2/x64/OVMF.4m.fd",
+              "/usr/share/edk2/ovmf/OVMF.stateless.fd"]
+    for path in places:
+        if path and os.path.isfile(path):
+            return path
+    raise FileNotFoundError("no UEFI firmware for QEMU: install ovmf or edk2-ovmf, or set OVMF")
+
+
 class Machine:
     def __init__(self, disk=None, scratch_disk=True, forward=(), desktop=False, extra_disks=(), uefi_disk=None, smp=None,
-                 software=False):
+                 software=False, uefi=False):
         """disk: a disk image to attach (default: out/disk.img when it exists). With scratch_disk,
         a copy is used, so tests don't change the real one. forward: (host port, guest port) pairs,
         so something on this machine can connect to a server inside the guest. desktop: boot
-        into Vela as a user would; otherwise the kernel command line gets `text` (through QEMU's
+        to the login screen as a user would; otherwise the kernel command line gets `text` (through QEMU's
         fw_cfg) and the screen stays the console. extra_disks: more disk images (vdb, vdc...),
         used as they are. uefi_disk: boot this disk (an installed system) with UEFI firmware
-        instead of the ISO; it's the only disk. smp: how many CPUs (default: KP2_SMP from the
+        instead of the ISO; it's the only disk. smp: how many CPUs (default: KITE_SMP from the
         environment, else 2). software: serve out/software (software/build.py's packages) where
-        the guest's Software looks for them, as run.sh does."""
+        the guest's Software looks for them, as run.sh does. uefi: start the ISO with UEFI firmware,
+        so with Kite's bootloader instead of Limine."""
         self.output = b""
         self._scratch = None
         self._server = serve_software() if software else None
@@ -40,18 +51,20 @@ class Machine:
             shutil.copyfile(disk, self._scratch)
             disk = self._scratch
         # QEMU's monitor on a socket, for screenshots.
-        self._monitor = os.path.join(tempfile.gettempdir(), f"kp2-monitor-{os.getpid()}-{id(self)}")
-        boot = ["-cdrom", os.path.join(ROOT, "out/kernelproject2.iso")]
+        self._monitor = os.path.join(tempfile.gettempdir(), f"kite-monitor-{os.getpid()}-{id(self)}")
+        boot = ["-cdrom", os.path.join(ROOT, "out/kite.iso")]
+        if uefi:
+            boot += ["-bios", ovmf()]
         if uefi_disk:
-            boot = ["-bios", "/usr/share/ovmf/OVMF.fd"]
+            boot = ["-bios", ovmf()]
             disk = uefi_disk
-        cpus = smp or int(os.environ.get("KP2_SMP", "2"))
+        cpus = smp or int(os.environ.get("KITE_SMP", "2"))
         args = ["qemu-system-x86_64", "-M", "q35", "-m", "1G", "-smp", str(cpus), *boot,
                 "-serial", "stdio", "-display", "none", "-no-reboot",
                 "-monitor", f"unix:{self._monitor},server,nowait",
                 "-qmp", f"unix:{self._monitor}-qmp,server,nowait"]
         if not desktop:
-            args += ["-fw_cfg", "name=opt/kernelproject2/cmdline,string=text"]
+            args += ["-fw_cfg", "name=opt/kite/cmdline,string=text"]
         if disk:
             args += ["-drive", f"file={disk},if=none,id=home,format=raw",
                      "-device", "virtio-blk-pci,drive=home,disable-legacy=on"]
@@ -81,6 +94,22 @@ class Machine:
         command's output doesn't include an earlier program's."""
         while self._read(quiet):
             pass
+
+    def log_in(self, *keys):
+        """At the login screen: types a password (key names; none for an account without one) for
+        the account it offers, and waits for the desktop. True if it came."""
+        deadline = time.time() + 60
+        while "greeter" not in (self.run("cat /proc/3/status") or "") and time.time() < deadline:
+            time.sleep(1)
+        time.sleep(3)
+        for key in (*keys, "ret"):
+            self.monitor("sendkey " + key, wait=0.1)
+        while time.time() < deadline:
+            if "wayland-1" in (self.run("ls /run/user/0") or ""):
+                time.sleep(5)  # the wallpaper and the panel
+                return True
+            time.sleep(1)
+        return False
 
     def _wait_for_prompt(self, timeout, start=0):
         deadline = time.time() + timeout

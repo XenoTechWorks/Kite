@@ -6,8 +6,8 @@
     out/software/icons/NAME.png   its picture, for the catalog
 
 Each package is made from Ubuntu 24.04's .debs, downloaded with `apt-get download` into
-~/.cache/kernelproject2/software (nothing is installed on this machine). The libraries its programs
-need come along, except the ones KernelProject2 already has (worked out against the staged root
+~/.cache/kite/software (nothing is installed on this machine). The libraries its programs
+need come along, except the ones Kite already has (worked out against the staged root
 build.sh made, with our SDL 2 standing in for Ubuntu's).
 
 A package's .package/ holds:
@@ -33,12 +33,12 @@ import tomllib
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.dirname(here)
 out = os.path.join(root, "out", "software")
-stage = os.environ.get("KP2_STAGE", os.path.expanduser("~/.cache/kernelproject2/root"))
-cache = os.path.expanduser("~/.cache/kernelproject2/software")
+stage = os.environ.get("KITE_STAGE", os.path.expanduser("~/.cache/kite/root"))
+cache = os.path.expanduser("~/.cache/kite/software")
 icons = os.path.join(root, "rootfs", "usr", "share", "icons", "oxygen", "48x48")
 libdir = "lib/x86_64-linux-gnu"
 
-# Dependencies never worth fetching: what KernelProject2 has or replaces (the C library, SDL 2),
+# Dependencies never worth fetching: what Kite has or replaces (the C library, SDL 2),
 # display/audio stacks its programs cannot use, and big optional data (MIDI sound fonts).  XCB and
 # Wayland libraries are deliberately not skipped: Ubuntu's netsurf-fb links its unused alternative
 # surfaces into the SDL-capable binary, so the dynamic loader still has to find those libraries.
@@ -184,7 +184,7 @@ def build(name, spec, sdl, built):
     # Its own build step, with build-only .debs (headers, compilers) unpacked for it.
     if "script" in spec:
         tools = [unpacked(deb) for deb in fetch(spec.get("tools", []))]
-        env = dict(os.environ, TREE=tree, SDL_BUILD=os.path.expanduser("~/.cache/kernelproject2/sdl2/build"),
+        env = dict(os.environ, TREE=tree, SDL_BUILD=os.path.expanduser("~/.cache/kite/sdl2/build"),
                    TOOLS=" ".join(tools), DEP_TREES=" ".join(dep_trees))
         result = subprocess.run(["bash", os.path.join(here, spec["script"])], env=env, capture_output=True, text=True)
         if result.returncode != 0:

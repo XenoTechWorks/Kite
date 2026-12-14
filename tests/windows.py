@@ -49,7 +49,7 @@ class Pointer:
 
 
 def pixel(m, x, y):
-    path = os.path.join(tempfile.gettempdir(), f"kp2-shot-{os.getpid()}.png")
+    path = os.path.join(tempfile.gettempdir(), f"kite-shot-{os.getpid()}.png")
     m.screenshot(path)
     _, _, rows = read_png(path)
     os.unlink(path)

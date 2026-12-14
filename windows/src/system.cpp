@@ -151,7 +151,7 @@ WINAPI BOOL k32_GetDiskFreeSpaceExW(LPCWSTR path, uint64_t *a, uint64_t *t, uint
 }
 WINAPI BOOL k32_GetVolumeInformationA(LPCSTR, LPSTR name, DWORD name_size, DWORD *serial, DWORD *max_component,
                                       DWORD *flags, LPSTR fs_name, DWORD fs_size) {
-    if (name && name_size) strncpy(name, "KernelProject2", name_size);
+    if (name && name_size) strncpy(name, "Kite", name_size);
     if (serial) *serial = 0x4B320001;
     if (max_component) *max_component = 255;
     if (flags) *flags = 0x3;  // case sensitive and case preserving
@@ -165,7 +165,7 @@ WINAPI BOOL k32_GetVolumeInformationW(LPCWSTR, LPWSTR name, DWORD name_size, DWO
         for (; s[i] && i + 1 < size; i++) out[i] = static_cast<char16_t>(s[i]);
         if (size) out[i] = 0;
     };
-    if (name) put(name, name_size, "KernelProject2");
+    if (name) put(name, name_size, "Kite");
     if (serial) *serial = 0x4B320001;
     if (max_component) *max_component = 255;
     if (flags) *flags = 0x3;

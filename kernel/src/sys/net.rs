@@ -131,7 +131,7 @@ fn new_name(addr: UnixAddr) -> Result<Name, Errno> {
         UnixAddr::Path(path) => {
             let (dir, file) = fs::parent_of(&path)?;
             let mode = 0o777 & !proc::current().files().umask;
-            let node = dir.create(&file, New::Socket(mode)).map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
+            let node = super::fs::make(&dir, &file, New::Socket(mode)).map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
             let id = (node.dev(), node.inode_number());
             Ok(Name::Path(path, id))
         }

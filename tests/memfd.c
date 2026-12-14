@@ -1,4 +1,4 @@
-// Shared memory, checked the same way on Linux and on KernelProject2: memfd_create, two
+// Shared memory, checked the same way on Linux and on Kite: memfd_create, two
 // MAP_SHARED mappings of it seeing each other's writes, write() and read() agreeing with them,
 // ftruncate and fallocate, and MAP_SHARED | MAP_ANONYMOUS memory shared with a child after fork.
 #define _GNU_SOURCE

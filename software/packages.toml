@@ -1,6 +1,6 @@
 # What Software offers. Each entry is built by software/build.py from Ubuntu 24.04's own packages
 # (downloaded, never installed on the build machine) into a package of its own: the files, the
-# libraries they need that KernelProject2 doesn't already have, and a little information.
+# libraries they need that Kite doesn't already have, and a little information.
 #
 #   debs      the Ubuntu packages whose files go in (the first one names the version); leave it
 #             out for a package that is only our own files (a launcher, say), and give `version`
@@ -74,8 +74,8 @@ export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/mangohud/libMangoHud.so
 # Vulkan layers are called in the order the loader found them, so turn off our always-on present
 # layer and put both back with MangoHud first: it draws the overlay, then the present layer copies
 # the picture to the window.
-export KP2_NO_PRESENT_LAYER=1
-export VK_INSTANCE_LAYERS=VK_LAYER_MANGOHUD_overlay_x86_64:VK_LAYER_KP2_present
+export KITE_NO_PRESENT_LAYER=1
+export VK_INSTANCE_LAYERS=VK_LAYER_MANGOHUD_overlay_x86_64:VK_LAYER_KITE_present
 exec "$@"
 """
 
@@ -223,7 +223,7 @@ icon = "oxygen:text-html"
 [netsurf.files]
 "usr/bin/netsurf" = """#!/bin/kpsh
 # NetSurf's framebuffer front end supplies its own toolbar and widgets.  The SDL surface puts the
-# framebuffer in a normal KernelProject2 window through our SDL compatibility libraries.
+# framebuffer in a normal Kite window through our SDL compatibility libraries.
 mkdir -p $HOME/.netsurf
 exec /usr/bin/netsurf-fb -f sdl -w 1024 -h 700 "$@"
 """

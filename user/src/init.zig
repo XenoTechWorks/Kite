@@ -1,14 +1,17 @@
 //! init: the first program the kernel starts (pid 1). Like Linux's init + getty, it shows the welcome
 //! text, starts a shell on the terminal, starts a new one when it exits, and collects orphaned
-//! processes so they don't linger as zombies. It also starts the desktop (Vela, or Lumen when
-//! /root/.config/desktop says so; see lib/desktop.zig), unless the kernel
-//! command line says `text` or Vela's settings say not to (`autostart=no` in
-//! /root/.config/vela.conf). Each step it reports like the kernel does: "[  OK  ] Started ...".
-//! Before all that, it links in what Software installed (lib/software.zig).
+//! processes so they don't linger as zombies. When root has a password, the terminal asks who you
+//! are first (login). It also starts the login screen (greeter.zig), which starts Lumen, the
+//! desktop, for whoever logs in, unless the kernel command line says `text` or Settings says not to
+//! (`autostart=no` in /root/.config/lumen.conf). Each step it reports like the kernel does:
+//! "[  OK  ] Started ...". Before all that, it puts back the accounts kept on the disk
+//! (lib/accounts.zig) and links in what Software installed (lib/software.zig).
 
 const std = @import("std");
 const rt = @import("lib/rt.zig");
 const software = @import("lib/software.zig");
+const accounts = @import("lib/accounts.zig");
+const lumenconf = @import("lib/lumenconf.zig");
 const sys = rt.sys;
 pub const _start = rt._start;
 comptime {
@@ -17,7 +20,7 @@ comptime {
 pub const panic = std.debug.FullPanic(rt.panicHandler);
 
 const shell = "/bin/kpsh";
-const desktops = @import("lib/desktop.zig");
+const greeter = "/bin/greeter";
 
 const env = [_:null]?[*:0]const u8{
     rt.library_path,
@@ -49,46 +52,45 @@ fn readSmall(path: [*:0]const u8, buf: []u8) []const u8 {
     };
 }
 
-/// Whether to start the desktop: not with `text` on the kernel command line, nor when the user
-/// turned it off in Vela's settings.
-fn wantDesktop() ?[]const u8 {
+/// Why not to start the login screen, or null to start it.
+fn whyNoDesktop() ?[]const u8 {
     var cmd_buf: [512]u8 = undefined;
     var words = std.mem.tokenizeAny(u8, readSmall("/proc/cmdline", &cmd_buf), " \n");
     while (words.next()) |w| {
         if (std.mem.eql(u8, w, "text")) return "\"text\" is on the kernel command line";
     }
-    var conf_buf: [512]u8 = undefined;
-    var lines = std.mem.splitScalar(u8, readSmall("/root/.config/vela.conf", &conf_buf), '\n');
-    while (lines.next()) |line| {
-        if (std.mem.eql(u8, std.mem.trim(u8, line, " \r\t"), "autostart=no")) return "it's switched off in Personalize";
-    }
+    lumenconf.loadFrom("/root");
+    if (!lumenconf.autostart) return "it's switched off in Settings";
     return null;
 }
 
-/// Starts Vela on its own (it doesn't take the terminal; the shell keeps it underneath).
-fn startDesktop() void {
-    var which = desktops.chosen();
-    var st0: sys.Stat = undefined;
-    // Vela is the backup: it starts when Lumen isn't there.
-    if (which == .lumen and sys.stat(which.program(), &st0) != .ok) which = .vela;
-    const desktop = which.program();
-    if (wantDesktop()) |why| {
-        report(true, "Not starting {s}, the desktop: {s}", .{ which.name(), why });
+/// The login screen's pid, while it's running, and how often it has been started.
+var greeter_pid: usize = 0;
+var greeter_starts: usize = 0;
+
+/// Starts the login screen (it doesn't take the terminal; the shell keeps it underneath).
+fn startGreeter() void {
+    greeter_pid = 0;
+    if (whyNoDesktop()) |why| {
+        report(true, "Not starting the login screen and Lumen, the desktop: {s}", .{why});
         return;
     }
     var st: sys.Stat = undefined;
-    if (sys.stat(desktop, &st) != .ok) {
-        report(false, "{s}, the desktop, isn't installed", .{which.name()});
+    if (sys.stat(greeter, &st) != .ok) {
+        report(false, "The login screen isn't installed", .{});
         return;
     }
     const pid = sys.syscall0(sys.nr.fork);
     if (pid == 0) {
         _ = sys.syscall0(112); // setsid
+        const argv = [_:null]?[*:0]const u8{ greeter, null };
         _ = sys.syscall3(sys.nr.chdir, @intFromPtr("/root"), 0, 0);
-        _ = sys.syscall3(sys.nr.execve, @intFromPtr(desktop), @intFromPtr(which.argv()), @intFromPtr(&env));
+        _ = sys.syscall3(sys.nr.execve, @intFromPtr(greeter), @intFromPtr(&argv), @intFromPtr(&env));
         sys.exit(127);
     }
-    report(true, "Started {s}, the desktop (pid {d})", .{ which.name(), pid });
+    greeter_pid = pid;
+    greeter_starts += 1;
+    report(true, "Started the login screen (pid {d})", .{pid});
 }
 
 fn showFile(path: [*:0]const u8) void {
@@ -111,10 +113,14 @@ fn showFile(path: [*:0]const u8) void {
 fn startShell() usize {
     const pid = sys.syscall0(sys.nr.fork);
     if (pid == 0) {
-        const argv = [_:null]?[*:0]const u8{ "-kpsh", null };
+        const open = [_:null]?[*:0]const u8{ "-kpsh", null };
+        const ask = [_:null]?[*:0]const u8{ "login", null };
+        const asks = accounts.lock("root") != .open;
+        const argv: [*:null]const ?[*:0]const u8 = if (asks) &ask else &open;
+        const program: [*:0]const u8 = if (asks) "/bin/login" else shell;
         _ = sys.syscall3(sys.nr.chdir, @intFromPtr("/root"), 0, 0);
-        const r = sys.check(sys.syscall3(sys.nr.execve, @intFromPtr(shell), @intFromPtr(&argv), @intFromPtr(&env)));
-        rt.complain("init", shell, r.err);
+        const r = sys.check(sys.syscall3(sys.nr.execve, @intFromPtr(program), @intFromPtr(argv), @intFromPtr(&env)));
+        rt.complain("init", std.mem.span(program), r.err);
         sys.exit(127);
     }
     return pid;
@@ -131,6 +137,8 @@ fn linkSoftware() void {
 }
 
 pub fn main(_: rt.Args) u8 {
+    const people = accounts.restore();
+    report(true, "Accounts: {d} can log in", .{people});
     linkSoftware();
     var first = true;
     while (true) {
@@ -138,7 +146,7 @@ pub fn main(_: rt.Args) u8 {
         const shell_pid = startShell();
         if (first) {
             report(true, "Started kpsh, the shell, on the console (pid {d})", .{shell_pid});
-            startDesktop();
+            startGreeter();
             first = false;
         }
         // Wait for the shell, collecting any other ended processes along the way.
@@ -146,6 +154,12 @@ pub fn main(_: rt.Args) u8 {
             var status: i32 = 0;
             const pid = sys.syscall4(sys.nr.wait4, @bitCast(@as(isize, -1)), @intFromPtr(&status), 0, 0);
             if (pid == shell_pid) break;
+            // The login screen should never end. If it does, start it again (but if it can't
+            // stay up, leave the command line be).
+            if (pid == greeter_pid and greeter_pid != 0) {
+                greeter_pid = 0;
+                if (greeter_starts < 5) startGreeter() else report(false, "The login screen keeps stopping; leaving it off", .{});
+            }
             if (sys.Result.of(pid) == .err) {
                 // No children at all: wait a moment before starting a new shell.
                 const ts = [2]usize{ 1, 0 };

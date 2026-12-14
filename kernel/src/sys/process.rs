@@ -174,16 +174,50 @@ pub fn kill(pid: i64, sig: usize) -> SysResult {
     }
     let me = proc::current();
     let info = proc::signal::Info::from_caller(proc::signal::SI_USER);
-    match pid {
-        p if p > 0 => proc::signal_process_info(p as u32, sig, info)?,
-        0 => proc::signal_group_info(me.pgid, sig, info),
-        -1 => {
-            let all: alloc::vec::Vec<u32> = proc::processes().filter(|t| t.tgid != 1).map(|t| t.tgid).collect();
-            for tgid in all {
-                let _ = proc::signal_process_info(tgid, sig, info);
-            }
+    if pid > 0 {
+        let target = proc::get(pid as u32).ok_or(ESRCH)?;
+        if !may_signal(target, sig) {
+            return Err(EPERM);
         }
-        p => proc::signal_group_info((-p) as u32, sig, info),
+        proc::signal_process_info(pid as u32, sig, info)?;
+        return Ok(0);
+    }
+    // A group, or (-1) everyone but init and the caller: those of them it may signal.
+    let group = if pid == 0 { me.pgid } else { pid.unsigned_abs() as u32 };
+    let chosen: alloc::vec::Vec<(u32, bool)> = proc::processes()
+        .filter(|t| if pid == -1 { t.tgid != 1 && t.tgid != me.tgid } else { t.pgid == group })
+        .map(|t| (t.tgid, may_signal(t, sig)))
+        .collect();
+    if chosen.is_empty() {
+        return Err(ESRCH);
+    }
+    if !chosen.iter().any(|c| c.1) {
+        return Err(EPERM);
+    }
+    for (tgid, _) in chosen.into_iter().filter(|c| c.1) {
+        let _ = proc::signal_process_info(tgid, sig, info);
+    }
+    Ok(0)
+}
+
+/// Whether the caller may send `sig` to `target`, by Linux's rule: root may, and so may whoever
+/// the program runs as; and SIGCONT may go anywhere in one's own session (a shell's `fg`).
+fn may_signal(target: &proc::Process, sig: usize) -> bool {
+    const SIGCONT: usize = 18;
+    let me = proc::current();
+    let (a, b) = (&me.creds, &target.creds);
+    a.is_root() || a.uid == b.uid || a.euid == b.uid || (sig == SIGCONT && me.sid == target.sid)
+}
+
+/// prctl: PR_SET_CHILD_SUBREAPER (the login screen adopts what a session leaves behind, so it
+/// can end it when the user logs out) and PR_GET_CHILD_SUBREAPER. The rest (PR_SET_NAME and so
+/// on) is accepted and ignored.
+pub fn prctl(option: u32, arg: u64) -> SysResult {
+    let p = proc::current();
+    match option {
+        36 => proc::get(p.tgid).ok_or(ESRCH)?.subreaper = arg != 0,
+        37 => user::write_struct(p.space(), arg, &(proc::get(p.tgid).is_some_and(|l| l.subreaper) as u32))?,
+        _ => {}
     }
     Ok(0)
 }
@@ -195,6 +229,9 @@ pub fn tkill(tid: u32, sig: usize) -> SysResult {
     }
     let info = proc::signal::Info::from_caller(proc::signal::SI_TKILL);
     let target = proc::get(tid).ok_or(ESRCH)?;
+    if !may_signal(target, sig) {
+        return Err(EPERM);
+    }
     proc::signal::send_info(target, sig, info);
     Ok(0)
 }

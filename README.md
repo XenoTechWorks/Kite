@@ -1,6 +1,7 @@
-# KernelProject2
+# Kite
 
-The second iteration of the Kernel Project series.
+Kite (Kite Kernel, Kite OS) was called KernelProject2 until December 2026: the second iteration of
+the Kernel Project series.
 
 A kernel in the Linux/POSIX style whose goal is to run Linux programs (fastfetch, git, ...) as they are,
 without porting, and later Windows programs too.
@@ -11,7 +12,9 @@ kernel answers those calls the way Linux does, the program can't tell the differ
 
 ## What works today
 
-- Boots with Limine on a 64-bit PC (tested in QEMU).
+- Boots on a 64-bit PC: with its own bootloader under UEFI, with Limine without (tested in QEMU).
+- A login screen, a desktop that runs as whoever logged in, and locking, logging out, restarting and
+  switching off from its menu.
 - Processes and threads: `fork`, `clone` (threads share memory, files and signal handlers, as on
   Linux), `execve`, `wait4`, `exit`/`exit_group`, futexes, and a scheduler with time slices.
 - Signals the Linux way: handlers run on Linux's `rt_sigframe` and return through `rt_sigreturn`,
@@ -188,7 +191,7 @@ and does all of the above against it, an interactive login included. `/usr/bin` 
 folder as `/bin`, as on today's Linux distributions, since `scp` starts `/usr/bin/ssh` by that
 name.
 
-Ubuntu's SSH server runs inside too, so you can log in to KernelProject2 from outside. Its
+Ubuntu's SSH server runs inside too, so you can log in to Kite from outside. Its
 unprivileged half is shut away in `/run/sshd` with `chroot`, which works as on Linux (`jail-test`).
 
 ```sh
@@ -278,8 +281,9 @@ too big for the boot image). Codex needs `OPENAI_API_KEY`, opencode one of its p
 
 ## Accounts
 
-The machine boots straight into a root shell, as a thing you're building should. Beside that
-there are real accounts:
+The computer starts at a login screen (`user/src/greeter.zig`). Out of the box there's only root,
+without a password, so Log In is all it takes; add people and passwords in Settings ("Add
+someone", "Your password"), or on the command line:
 
 ```sh
 useradd jax        # make one (root only)
@@ -289,12 +293,23 @@ whoami ; id        # who you are
 login              # ask for a name and password
 ```
 
+An account without a password isn't offered at the login screen, except root's. Accounts, passwords
+and homes (`/home` is on the disk too) last over restarts: the system's files are unpacked afresh at
+each start, so a copy is kept in `/root/.accounts`.
+
+Somebody who logs in gets a desktop that runs as them, with a folder of its own in `/run/user`. The
+menu at the right of the panel has Lock (the login screen in front of everything until your password
+is given), Log Out (ends everything the session started), Restart and Shut Down. Once root has a
+password, the console and the serial port ask for one too; before that they're a root shell, as
+a thing you're building should have.
+
 Accounts live in `/etc/passwd` and their passwords, hashed, in `/etc/shadow`, which only root can
 read. The hashing is sha256crypt (`$5$...`), worked out byte for byte the same as glibc, so a line
 copied from a Linux machine works here and the other way round.
 
-The permissions are real, not for show. The kernel gives every process a user and group, checks a
-file's mode bits against them when it's opened, and honours the set-user-id bit: `su` is owned by
+The permissions are real, not for show. The kernel gives every process a user and group, checks
+mode bits when a file is opened, made, renamed or removed and for every folder on the way to it, keeps
+people from ending each other's programs, and honours the set-user-id bit: `su` is owned by
 root with that bit set, which is how it reads `/etc/shadow` when you can't. Try it:
 
 ```sh
@@ -348,7 +363,7 @@ glassy header with smooth titles, and minimize, maximize and a red close button)
 shadow. Titles use Inter, rendered ahead of time into `kernel/src/title-font.bin` by
 `user/src/mkatlas.zig` (with the toolkit's TrueType renderer), so the kernel draws them without a
 font renderer of its own. Without a desktop the command line stays the whole screen,
-and windows sit on top of it; `vela` starts the desktop (see Vela, below).
+and windows sit on top of it; `lumen` starts the desktop (see Lumen, below).
 
 ```sh
 clock &            # the time, big
@@ -396,7 +411,7 @@ The graphical toolkit (`user/src/lib/gui.zig`, Zig, a working name) is our own, 
 
 ## More than one CPU
 
-The kernel starts every CPU the bootloader finds (Limine's MP request), and programs run on all of
+The kernel starts every CPU the bootloader finds (the boot protocol's MP request), and programs run on all of
 them at once: `tests/smp.py` runs four CPU-bound programs on 4 CPUs in about the time one takes
 alone. The kernel itself runs on one CPU at a time, under one "big kernel lock" (as Linux had at
 first): a CPU takes it coming into the kernel and lets go going back to a program or when it has
@@ -415,76 +430,54 @@ clock, the machine (SMBIOS), the root file system, the disk, the network (card, 
 DNS), mounting /root, the pointer and interrupts, then starting init as pid 1; init reports the
 shell and the desktop, with their pids.
 
-Then init starts Vela, the desktop. The boot menu's second entry, "command line only", puts
+Then init starts the login screen. The boot menu's second entry, "command line only", puts
 `text` on the kernel command line (`/proc/cmdline`), and init leaves the console as it is; so does
-turning off "Start Vela when the computer starts" in Personalize. The tests boot with `text` too:
-`tests/machine.py` adds it through QEMU's fw_cfg (`opt/kernelproject2/cmdline`), which the kernel
+turning off "Start with the login screen" in Settings. The tests boot with `text` too:
+`tests/machine.py` adds it through QEMU's fw_cfg (`opt/kite/cmdline`), which the kernel
 reads on top of the bootloader's command line.
+
+`reboot` and `poweroff` (root's) do what the menus do: everything gets a moment to end, then the
+kernel restarts the machine or switches it off through ACPI (`kernel/src/arch/power.rs`).
+
+### The bootloader
+
+With UEFI firmware, Kite starts itself: `boot/` (Zig) is a UEFI program that shows the boot menu,
+reads the kernel and the boot archive, sets up page tables, wakes the other processors and hands
+over. The menu also has Firmware Settings and Shut Down; a key stops its countdown, and when
+something can't be started it says what. It finds its files on the FAT partition it came from (an
+installed system) or reads them from the ISO 9660 file system around it (a CD, or a USB stick the
+ISO was written to with `dd`). It draws the same picture as the kernel's boot splash, so one turns
+into the other; the kite in both is `kernel/src/kite.svg` (run `tools/mark.py` after changing it).
+
+It speaks the [Limine boot protocol](https://github.com/Limine-Bootloader/limine-protocol) (base
+revisions 5 and 6, x86-64) and reads `limine.conf`, so the kernel can't tell it from Limine, which
+still starts the ISO on computers without UEFI. It isn't signed: Secure Boot must be off.
+`./run.sh --uefi` starts the ISO with it, and `tests/bootloader.py` checks it.
 
 ## Installing on a disk
 
-`install` puts KernelProject2 on a disk so it starts without the ISO (with UEFI firmware): in a
-window from Vela ("Install" in the star menu, or "Install on a disk" in the Welcome window when
-running from the ISO), or `install --list` and `install /dev/vdb` on the command line. The disk
-gets a GPT partition table with an EFI system partition (FAT32: Limine's UEFI program, its
+`install` puts Kite on a disk so it starts without the ISO (with UEFI firmware): in a
+window ("Install Kite" in the Apps menu), or `install --list` and `install /dev/vdb` on the command line. The disk
+gets a GPT partition table with an EFI system partition (FAT32: Kite's bootloader, its
 configuration, the kernel and the boot archive, copied from the running system's /boot) and an
-ext2 partition named "KernelProject2 home", which becomes /root. It won't touch the disk /root is
+ext2 partition named "Kite home", which becomes /root. It won't touch the disk /root is
 on. The GPT, FAT32 and ext2 are written by our own code (`user/src/installer/`), and
 `tests/install.py` checks them with sgdisk, e2fsck and mtools, then boots the disk alone with
 OVMF.
 
 For that the kernel finds every virtio disk (`/dev/vda`, `/dev/vdb`..., read and written in whole
-sectors), mounts /root from a "KernelProject2 home" GPT partition when there is one (else a disk
+sectors), mounts /root from a "Kite home" GPT partition when there is one (else a disk
 that's ext2 as a whole), and shows what the bootloader loaded as `/boot/kernel` and
 `/boot/initramfs.cpio`.
 
-## Vela
-
-Vela is KernelProject2's desktop. It starts at boot (or type `vela`, or `vela &` to keep the
-shell), and you get:
-
-- a photo as the wallpaper (15 landscapes and night cities from Wikimedia Commons; pick one with
-  "Desktop Background…" in the star menu, and it's remembered in `/root/.config/vela.conf`), and
-  the apps as icons on it (double-click one);
-- glass, after Windows Vista: the bar, the dock and the menus show the wallpaper behind them,
-  blurred and tinted, with a shine; the apps' icons are Papirus (KDE's Oxygen fills in any it lacks);
-- a bar along the top: the orb with the star menu (every app, "Personalize…", and "Leave Vela" to
-  go back to the command line; beside them, the games and apps installed with Software),
-  a button for each open window (click to bring it forward, again to minimize it), and the clock
-  (UTC);
-- a dock of favorite apps at the bottom, with a dot under the ones that are running and each
-  one's name above it under the pointer;
-- a Welcome window when Vela starts, after Vista's Welcome Center: the processor, memory and
-  machine, and tiles to start from (Personalize, a terminal, files, the editor, Doom, all apps);
-  untick "Show this when Vela starts" to stop it;
-- Personalize: the desktop background (any of the pictures), the window color (eight, after
-  Vista's: the frame of the window in front and the glass take it), how clear the glass is, and
-  whether Vela starts at boot. It's all kept in `/root/.config/vela.conf`.
-
-`terminal` is the shell in a window: kpsh on a pseudo-terminal, told when the window changes size.
-New windows get the keyboard on the desktop, and maximized ones fill the room between the bar and
-the dock.
-
-Vela is an ordinary program (`user/src/vela.zig` and `user/src/vela/`, Zig) using the same windows
-as any app, with roles the kernel gives them through the `WINDOW_ROLE` ioctl: its wallpaper is a
-*desktop* window (frameless, under every other), the bar and the dock are *panels* (frameless, on
-top, kept clear of normal windows, and clicking them doesn't take the keyboard from your app), and
-the star menu is a *popup* (on top, with the keyboard; it closes when it loses it). Frameless
-windows can have rounded corners, smoothed by the kernel.
-
-The wallpapers are JPEG files in `/usr/share/backgrounds` (with small copies in `thumbs/` for the
-picker); any `.jpg` put there shows up in the picker. They're decoded by our own JPEG decoder,
-`user/src/lib/jpeg.zig` (baseline JPEG, any color sampling, restart markers; not progressive).
-`jpegcheck` (built on the build machine only) compares its output with another decoder's. `WINDOW_LIST`, `WINDOW_ACTIVATE` and
-`WINDOW_MINIMIZE` are the taskbar's, and desktop windows hear when the windows change.
-
 ## Lumen (Wayland)
 
-Lumen is KernelProject2's Wayland compositor (`user/src/lumen/`, Zig), the start of the desktop
-that will replace Vela. Programs that speak Wayland connect to it and show their windows: our own,
-and Linux's (it runs GTK 4 apps unchanged, drawing in software with `GSK_RENDERER=cairo`). It needs
-nothing new from the kernel: it's one window under all others (like Vela's wallpaper), it draws the
-others into it, and it passes on the pointer and keyboard. Leave Vela first, then:
+Lumen is Kite's desktop, a Wayland compositor (`user/src/lumen/`, Zig): it starts when you log in.
+Programs that speak Wayland connect to it and show their windows: our own,
+and Linux's (it runs GTK 4 apps unchanged, drawing in software with `GSK_RENDERER=cairo`). To the
+kernel it's one window under all others, with the *desktop* role (`WINDOW_ROLE`); it draws the
+others into it, and passes on the pointer and keyboard. (The login screen's window has the *lock*
+role, root's only: over everything, with the whole keyboard.) From the command line:
 
 ```sh
 lumen               # Lumen and its panel; start apps from the Apps menu
@@ -515,8 +508,14 @@ lumen sketch        # ...and the Go drawing app in it (click to draw; r g b w co
 - Copy and paste: Lumen speaks Wayland's clipboard (wl_data_device) and keeps what's copied in the
   kernel's `/dev/clipboard`, so Wayland apps (GTK too), our own apps and Terminal all share it,
   inside Lumen and out.
-- The wallpaper is Vela's (the one picked in Personalize); "Next Wallpaper" in the panel's menu
-  changes it, for both.
+- The wallpaper is one of 15 photos, landscapes and night cities from Wikimedia Commons: pick one in
+  Desktop Settings, or "Next Wallpaper" in the Apps menu. They're JPEG files in
+  `/usr/share/backgrounds` (with small copies in `thumbs/`); any `.jpg` put there can be picked.
+  Our own decoder reads them, `user/src/lib/jpeg.zig` (baseline JPEG, any color sampling, restart
+  markers; not progressive); `jpegcheck` (built on the build machine only) compares its output
+  with another decoder's.
+- What you pick is kept in `~/.config/lumen.conf`, each person's own.
+- Games and apps installed with Software get columns of their own in the Apps menu.
 - Polaris (`go/cmd/polaris`, Go) is the web browser: an address bar (addresses, or searches that
   go to DuckDuckGo Lite), back, forward, reload, and pages laid out from their HTML (headings,
   paragraphs, lists, links, preformatted text, tables as rows, pictures that are pages of their
@@ -531,18 +530,12 @@ lumen sketch        # ...and the Go drawing app in it (click to draw; r g b w co
   process with its share of a processor, from `/proc` (the kernel counts each CPU's ticks as busy
   or idle, and each process's); select one to end or force-quit it. Settings (`settings`): about
   this computer, the network's addresses (changed through the kernel), the computer's name, the
-  date and time, and which desktop starts. Desktop Settings (`desktop-settings`): the wallpaper
-  and accent color (shared with Vela), light or dark title bars, a 12- or 24-hour clock, and the
+  date and time, your password, new people, and whether the login screen starts. Desktop Settings (`desktop-settings`): the wallpaper
+  and accent color, light or dark title bars, a 12- or 24-hour clock, and the
   volume. Lumen and the panel pick changes up within a second.
 - Polaris shows pictures in pages (PNG, JPEG, GIF, WebP, loaded after the text), forms (text
   boxes, buttons and drop-downs, sent with GET or POST; Tab goes from box to box), and centered
   text. It asks for sites' mobile pages, which read better without CSS.
-- Lumen is the desktop that starts at boot; Vela is the backup, which starts when Lumen isn't
-  installed or can't take the screen (init runs `lumen --session`).
-- Switching: "Switch to Vela" in the panel's menu and "Switch to Lumen" in Vela's star menu change
-  desktops on the spot (the one replaces the other in the same process, so there are never two),
-  and the choice sticks: init starts the desktop `/root/.config/desktop` names (`vela` or
-  `lumen`). "Log Out" in the panel's menu goes back to the command line.
 - Without `/dev/window` (on a Linux PC, say), or with `LUMEN_HEADLESS=1`, it draws into memory and
   takes commands on its standard input (`motion X Y`, `press 1`, `release 1`, `key c`,
   `shot file.ppm`, `quit`), which is how it's tested against real Linux clients.
@@ -582,7 +575,7 @@ and turn, Ctrl fires, Space opens doors, Esc is the menu. Saves and settings go 
 `~/.local/share/chocolate-doom`, on the disk. There is no sound yet (no sound card driver).
 
 It draws through SDL 2, the library most Linux games use. `sdl2/` holds a video driver for our
-windows (`SDL_kp2video.c`: pixels go out with `WINDOW_BLIT`, events come back as SDL's mouse,
+windows (`SDL_kitevideo.c`: pixels go out with `WINDOW_BLIT`, events come back as SDL's mouse,
 keyboard and window events), and `sdl2/build.sh` builds SDL 2.30.0 with only that in it. The result
 answers to the same name and has the same functions as Ubuntu's `libSDL2-2.0.so.0`, so programs
 built for Ubuntu load it instead. `build.sh` adds Doom when the build machine has it:
@@ -594,9 +587,9 @@ sudo apt install chocolate-doom freedoom cmake make gcc
 
 ## Software: games and apps
 
-Software (in the star menu, or `software &`) installs games and apps: pick one, press Install,
+Software (in the Apps menu, or `software &`) installs games and apps: pick one, press Install,
 and Play or Open starts it. Text-mode ones open in a Terminal window. What's installed shows up
-in the star menu's second column too, and stays installed after a restart.
+in the Apps menu too, and stays installed after a restart.
 
 | Games | |
 |---|---|
@@ -674,11 +667,11 @@ For Vulkan, the launcher turns off our always-on present layer and enables both 
 MangoHud first: layers are called in the order they're enabled, and MangoHud has to draw before
 the present layer copies the picture to the window.
 
-Our SDL video driver (`sdl2/SDL_kp2video.c`) supplies both. For OpenGL, an `SDL_GLContext` is an
+Our SDL video driver (`sdl2/SDL_kitevideo.c`) supplies both. For OpenGL, an `SDL_GLContext` is an
 OSMesa context bound to a buffer the size of the window, and swapping sends that buffer to the
 window like any other picture. Vulkan is trickier: lavapipe can draw, but it only *presents* to
 X11, Wayland or nowhere (a "headless" surface, which is what our driver asks for) — so a Vulkan
-layer, `VK_LAYER_KP2_present` (`software/mesa/present_layer.c`), sits in front of every Vulkan
+layer, `VK_LAYER_KITE_present` (`software/mesa/present_layer.c`), sits in front of every Vulkan
 program, copies each presented picture out of its swapchain image, and sends that to the window
 instead.
 
@@ -697,6 +690,7 @@ spare one, corrupting it. Reservations now carry their own mark in the page tabl
 ## Layout
 
 ```
+boot/            the UEFI bootloader (Zig)
 kernel/          the kernel (Rust)
   src/arch/        x86-64: GDT, interrupts, syscall entry, PIC/timer, serial
   src/mm/          physical pages, page tables, kernel heap, safe access to user memory
@@ -710,7 +704,7 @@ kernel/          the kernel (Rust)
   src/console.rs   the screen: the console and windows over it, composited; the pointer
   src/keyboard.rs, src/mouse.rs   PS/2 keyboard and mouse
 user/src/        init, the shell, the commands and apps (Zig); lib/gui is the toolkit,
-                 vela.zig and vela/ the desktop
+                 lumen.zig and lumen/ the desktop, greeter.zig the login screen
 windows/src/     the Windows layer: PE loader, kernel32, msvcrt (C++)
 sdl2/            SDL 2's video driver for our windows, and the script that builds SDL with it
 rootfs/          files copied into the root file system (/etc ...)
@@ -718,7 +712,7 @@ disk/            what a new disk starts with (out/disk.img is made from it once)
 tests/           test programs (C, and Windows ones in windows/) and the test scripts:
                  smoke.py, persist.py, windows.py, edit.py, textedit.py, archive.py,
                  pkg.py, accounts.py, net.py, tcp.py, ssh.py, terminals.py, gdb.py, doom.py,
-                 vela.py, boot.py, install.py, smp.py, files.py, session.sh; events.c is events-test, ptys.c pty-test, jail.c jail-test,
+                 bootloader.py, login.py, lumen.py, boot.py, install.py, smp.py, files.py, session.sh; events.c is events-test, ptys.c pty-test, jail.c jail-test,
                  trace.c trace-test
 ```
 
@@ -728,15 +722,17 @@ In Linux (WSL Ubuntu 24.04 works):
 
 ```sh
 # once: tools
-sudo apt install qemu-system-x86 xorriso cpio gcc g++ cmake gcc-mingw-w64-x86-64
+sudo apt install qemu-system-x86 ovmf xorriso cpio gcc g++ cmake golang gcc-mingw-w64-x86-64
+# (Arch: sudo pacman -S rustup go qemu-desktop edk2-ovmf libisoburn cpio gcc cmake mingw-w64-gcc gptfdisk mtools)
 # (mingw-w64 is only for the Windows test programs: without it they're left out)
 rustup toolchain install nightly --component rust-src --target x86_64-unknown-none
 # Zig 0.17 in ~/tools/zig-x86_64-linux-0.17.0 (or set ZIG=/path/to/zig)
 git clone --depth=1 --branch=v11.2.1-binary https://codeberg.org/Limine/Limine.git ~/tools/limine
 make -C ~/tools/limine
 
-./build.sh            # out/kernelproject2.iso
+./build.sh            # out/kite.iso
 ./run.sh              # boot it in a QEMU window (serial log: out/serial.log)
+./run.sh --uefi       # the same through UEFI firmware and our own bootloader (needs OVMF: ovmf or edk2-ovmf)
 ./run.sh --vscode     # screen in a browser tab (VSCodium: Simple Browser) through noVNC in out/novnc
 ./run.sh --text       # no window, no desktop: use the shell right here, over the serial port
 ./run.sh --installed disk.img   # boot a disk `install` set up (UEFI); CPUS=n picks how many CPUs (4)
@@ -763,13 +759,15 @@ python3 tests/ssh.py      # ssh, scp and ssh-agent against an SSH server on this
 python3 tests/terminals.py # script and tmux, in pseudo-terminals, and job control
 python3 tests/gdb.py      # gdb: breakpoints, a step, attaching (in an image built WITH_GDB=1)
 python3 tests/doom.py     # Doom's demo, timed, then quitting it from its menu
-python3 tests/vela.py     # the desktop: dock, terminal, taskbar, maximize, star menu, Personalize
-python3 tests/boot.py     # the boot messages, the splash, starting Vela at boot, and turning that off
+python3 tests/bootloader.py # our bootloader: from CD and USB, 1 to 8 CPUs, its menu, a missing file
+python3 tests/login.py    # the login screen: passwords, lock, log out, restart, shut down
+python3 tests/lumen.py    # the desktop: sound, the panel, apps opening in it
+python3 tests/boot.py     # the boot messages, the splash, the login screen, and turning that off
 python3 tests/install.py  # install onto a blank disk, check it from outside, boot it with UEFI
 python3 tests/files.py    # the file explorer: new folder, copy and paste, delete, details, pictures
 python3 tests/smp.py      # 4 CPUs: started, counted, and four programs at once in the time of one
 python3 tests/software.py # pkg get, run, still there after a restart, remove (serves out/software)
-python3 tests/software_app.py # Software: Install, Play, and the star menu's games column
+python3 tests/software_app.py # Software: Install, Play, and the Apps menu's column for it
 ```
 
 ## Roadmap
@@ -791,7 +789,8 @@ Roughly in order; each step is checked by running a real program.
 
 ## Licenses of what's used
 
-- [Limine](https://codeberg.org/Limine/Limine) (bootloader, BSD-2-Clause) is downloaded at build time.
+- [Limine](https://codeberg.org/Limine/Limine) (BSD-2-Clause) is downloaded at build time. It starts the ISO on computers without UEFI, and its
+  boot protocol is the one our own bootloader speaks.
 - Rust crates: `limine`, `spin`, `linked_list_allocator` (MIT/Apache-2.0).
 - The console font is [Spleen](https://github.com/fcambus/spleen) 8x16 (BSD-2-Clause, `kernel/src/font-LICENSE`),
   converted by `tools/bdf2rs.py`.
@@ -804,9 +803,9 @@ Roughly in order; each step is checked by running a real program.
   the build machine's packages.
 - Window titles are drawn in [Inter](https://rsms.me/inter/) (SIL Open Font License,
   `kernel/src/title-font-LICENSE`), pre-rendered into `kernel/src/title-font.bin`.
-- Vela's icons are from the [Papirus](https://github.com/PapirusDevelopmentTeam/papirus-icon-theme) icon theme
+- Lumen's icons are from the [Papirus](https://github.com/PapirusDevelopmentTeam/papirus-icon-theme) icon theme
   (GPL-3.0, rendered to PNG by `tools/papirus.py` into `rootfs/usr/share/icons/papirus`), with KDE's [Oxygen](https://invent.kde.org/frameworks/oxygen-icons) icon theme
   (LGPL-3.0-or-later; `rootfs/usr/share/icons/oxygen/README` and the license texts beside it).
-- Vela's wallpapers are photos from [Wikimedia Commons](https://commons.wikimedia.org/) under
+- Lumen's wallpapers are photos from [Wikimedia Commons](https://commons.wikimedia.org/) under
   CC BY, CC BY-SA and CC0, cropped and scaled; each one's author, license and source page are in
   `rootfs/usr/share/backgrounds/CREDITS.txt`.

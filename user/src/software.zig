@@ -188,16 +188,6 @@ fn setStatus(comptime fmt: []const u8, args: anytype) void {
     status_len = if (std.fmt.bufPrint(&status_buf, fmt, args)) |s| s.len else |_| 0;
 }
 
-const env = [_:null]?[*:0]const u8{
-    rt.library_path,
-    "PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/games",
-    "HOME=/root",
-    "USER=root",
-    "TERM=linux",
-    "LANG=C.UTF-8",
-    null,
-};
-
 /// Runs `pkg` with these arguments, its output coming back through a pipe.
 fn startPkg(i: usize, removing: bool) void {
     if (job != null) return;
@@ -217,7 +207,7 @@ fn startPkg(i: usize, removing: bool) void {
         const get = [_:null]?[*:0]const u8{ "pkg", "get", "--progress", name, null };
         const remove = [_:null]?[*:0]const u8{ "pkg", "remove", name, null };
         const argv: [*:null]const ?[*:0]const u8 = if (removing) &remove else &get;
-        _ = sys.syscall3(sys.nr.execve, @intFromPtr("/bin/pkg"), @intFromPtr(argv), @intFromPtr(&env));
+        _ = sys.syscall3(sys.nr.execve, @intFromPtr("/bin/pkg"), @intFromPtr(argv), @intFromPtr(rt.environ));
         sys.exit(127);
     }
     sys.close(fds[1]);
@@ -299,12 +289,13 @@ fn play(i: usize) void {
     if (pid == 0) {
         _ = sys.syscall0(112); // setsid
         if (sys.syscall0(sys.nr.fork) != 0) sys.exit(0);
-        _ = sys.syscall1(sys.nr.chdir, @intFromPtr("/root"));
+        var home: [300]u8 = undefined;
+        _ = sys.syscall1(sys.nr.chdir, @intFromPtr(rt.cstr(&home, rt.getenv("HOME") orelse "/root")));
         const in_terminal = [_:null]?[*:0]const u8{ "terminal", "-e", run, null };
         const by_shell = [_:null]?[*:0]const u8{ "kpsh", "-c", run, null };
         const path: [*:0]const u8 = if (p.terminal) "/bin/terminal" else "/bin/kpsh";
         const argv: [*:null]const ?[*:0]const u8 = if (p.terminal) &in_terminal else &by_shell;
-        _ = sys.syscall3(sys.nr.execve, @intFromPtr(path), @intFromPtr(argv), @intFromPtr(&env));
+        _ = sys.syscall3(sys.nr.execve, @intFromPtr(path), @intFromPtr(argv), @intFromPtr(rt.environ));
         sys.exit(127);
     }
     var status: i32 = 0;

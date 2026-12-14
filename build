@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds everything into out/kernelproject2.iso. Run inside Linux (WSL Ubuntu 24.04 works).
+# Builds everything into out/kite.iso. Run inside Linux (WSL Ubuntu 24.04 works).
 #
 #   ./build.sh          build the kernel, the programs, the boot archive and the ISO
 #
@@ -10,13 +10,13 @@ root="$(cd "$(dirname "$0")" && pwd)"
 out="$root/out"
 # The root filesystem is put together on a Linux filesystem: a Windows drive (/mnt/c in WSL) can't
 # keep Unix permissions, and every file would end up rwxrwxrwx.
-stage="${KP2_STAGE:-$HOME/.cache/kernelproject2/root}"
+stage="${KITE_STAGE:-$HOME/.cache/kite/root}"
 zig="${ZIG:-$HOME/tools/zig-x86_64-linux-0.17.0/zig}"
 limine="${LIMINE_DIR:-$HOME/tools/limine}"
 
 step() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 
-arch="${KP2_ARCH:-x86_64}"
+arch="${KITE_ARCH:-x86_64}"
 
 # aarch64 is a bring-up target for now: the kernel boots and reports what the bootloader gave it,
 # but the programs are still x86-64 (and the Windows layer is x86-only), so there is no boot
@@ -93,7 +93,7 @@ step "Windows layer (winload) and Windows test programs"
 g++ -std=c++20 -O2 -static -fno-exceptions -fno-rtti -Wall -Wextra -o "$stage/bin/winload" "$root"/windows/src/*.cpp
 # Each test twice: against msvcrt.dll (mingw's default) and against the UCRT (ucrtbase.dll, what
 # Visual Studio uses). This GCC has no -mcrtdll, so a specs file swaps the runtime library.
-ucrt_specs="$HOME/.cache/kernelproject2/ucrt.specs"
+ucrt_specs="$HOME/.cache/kite/ucrt.specs"
 mkdir -p "$(dirname "$ucrt_specs")"
 x86_64-w64-mingw32-gcc -dumpspecs | sed 's/-lmsvcrt/-lucrt/g' > "$ucrt_specs"
 for program in hello winapi files threads; do
@@ -144,7 +144,7 @@ fi
 step "OpenSSH server (sshd)"
 sshd_bin=/usr/sbin/sshd
 if [[ ! -x "$sshd_bin" ]]; then
-    sshd_cache="$HOME/.cache/kernelproject2/sshd"
+    sshd_cache="$HOME/.cache/kite/sshd"
     if [[ ! -x "$sshd_cache/root/usr/sbin/sshd" || ! -e "$sshd_cache/root/usr/lib/x86_64-linux-gnu/libwrap.so.0" ]]; then
         mkdir -p "$sshd_cache"
         (cd "$sshd_cache" && apt-get download openssh-server libwrap0 >/dev/null)
@@ -223,7 +223,7 @@ if [[ -n "${WITH_GDB:-}" ]]; then
     step "gdb"
     gdb_root=""
     if [[ ! -x /usr/bin/gdb ]]; then
-        gdb_cache="$HOME/.cache/kernelproject2/gdb"
+        gdb_cache="$HOME/.cache/kite/gdb"
         if [[ ! -x "$gdb_cache/root/usr/bin/gdb" || ! -e "$gdb_cache/root/usr/lib/x86_64-linux-gnu/libipt.so.2" ]]; then
             mkdir -p "$gdb_cache"
             (cd "$gdb_cache" && apt-get download gdb libbabeltrace1 libdebuginfod1t64 libipt2 libsource-highlight4t64 >/dev/null)
@@ -280,7 +280,7 @@ if command -v dpkg-deb >/dev/null; then
 Package: hello
 Version: 1.0
 Architecture: all
-Maintainer: KernelProject2
+Maintainer: Kite
 Description: a sample package, to try `pkg install` with
 CONTROL
     printf '#!/bin/kpsh\necho "Hello from a package!"\n' > "$pkgdir/usr/bin/hello"
@@ -300,7 +300,7 @@ fi
 
 step "fonts"
 # Inter (SIL Open Font License) for graphical apps, downloaded once.
-fonts="$HOME/.cache/kernelproject2/fonts"
+fonts="$HOME/.cache/kite/fonts"
 mkdir -p "$fonts" "$stage/usr/share/fonts"
 if [[ ! -s "$fonts/Inter.ttf" ]]; then
     curl -sSLf -o "$fonts/Inter.ttf" "https://github.com/google/fonts/raw/main/ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf"
@@ -353,18 +353,18 @@ cp "$root/limine.conf" "$limine/limine-bios.sys" "$limine/limine-bios-cd.bin" "$
 cp "$limine/BOOTX64.EFI" "$iso/EFI/BOOT/"
 xorriso -as mkisofs -quiet -R -r -J -b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 \
     -boot-info-table -hfsplus -apm-block-size 2048 --efi-boot boot/limine/limine-uefi-cd.bin \
-    -efi-boot-part --efi-boot-image --protective-msdos-label "$iso" -o "$out/kernelproject2.iso" 2>/dev/null
-"$limine/limine" bios-install "$out/kernelproject2.iso" 2>/dev/null
+    -efi-boot-part --efi-boot-image --protective-msdos-label "$iso" -o "$out/kite.iso" 2>/dev/null
+"$limine/limine" bios-install "$out/kite.iso" 2>/dev/null
 
 step "Software's packages (out/software)"
 # Games and apps for Software to install, made from Ubuntu's packages (see software/packages.toml).
 # Not part of the ISO: run.sh serves them. SKIP_SOFTWARE=1 leaves them as they are.
 if [[ -z "${SKIP_SOFTWARE:-}" ]] && command -v apt-get >/dev/null; then
-    if KP2_STAGE="$stage" python3 "$root/software/build.py" > "$out/software.log" 2>&1; then
+    if KITE_STAGE="$stage" python3 "$root/software/build.py" > "$out/software.log" 2>&1; then
         grep -v '^    [a-z0-9-]*$' "$out/software.log" || true
     else
         echo "    couldn't build them (see out/software.log); Software will have nothing to offer"
     fi
 fi
 
-step "done: $out/kernelproject2.iso ($(du -h "$out/kernelproject2.iso" | cut -f1))"
+step "done: $out/kite.iso ($(du -h "$out/kite.iso" | cut -f1))"

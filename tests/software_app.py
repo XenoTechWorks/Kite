@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Software, the app, used with the mouse: it lists what the server has; Install on the first
 one downloads and installs it (with its progress where the button was), and the button becomes
-Play, which starts the game in a Terminal window. In Vela, the star menu then has a second
+Play, which starts the game in a Terminal window. In Lumen, the Apps menu then has a second
 column with what Software installed.
 
 Needs out/software (python3 software/build.py).
@@ -102,15 +102,15 @@ with Machine(software=True) as m:
     shot(m, "software-3.png")
     check("Play starts it, in a Terminal window", running(m, "bastet") and running(m, "terminal"))
 
-    # Vela's star menu: Software's games in a second column.
-    m.run("vela &")
+    # Lumen's Apps menu: Software's games in a second column.
+    m.run("lumen &")
     time.sleep(12)
-    menu_spot = (6 + 280 + 120, 34 + 6 + 90)
+    menu_spot = (270, 45)  # in the menu's second column, over the wallpaper without one
     before = shot(m, "software-4.png")[menu_spot[1]][menu_spot[0]]
-    click(m, 23, 17)  # the star
+    click(m, 30, 17)  # Apps
     time.sleep(3)
     after = shot(m, "software-5.png")[menu_spot[1]][menu_spot[0]]
-    check("the star menu has a column for what Software installed", after != before, (before, after))
+    check("the Apps menu has a column for what Software installed", after != before, (before, after))
     m.monitor("sendkey esc")
 
 print(f"{sum(results)}/{len(results)} passed")

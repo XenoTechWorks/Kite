@@ -164,7 +164,8 @@ fn call(frame: &mut TrapFrame, n: u64, a: [u64; 6]) -> SysResult {
         135 => process::personality(a[0] as u32),
         137 => fs::statfs_path(a[0], a[1]),
         138 => fs::fstatfs(a[0] as i32, a[1]),
-        157 => Ok(0), // prctl: accept and ignore (PR_SET_NAME etc.)
+        157 => process::prctl(a[0] as u32, a[1]),
+        169 => misc::reboot(a[0] as u32, a[1] as u32, a[2] as u32),
         158 => process::arch_prctl(a[0] as u32, a[1]),
         160 => Ok(0), // setrlimit
         161 => fs::chroot(a[0]),

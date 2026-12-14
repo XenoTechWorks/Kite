@@ -3,21 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>KernelProject2</title>
+<title>Kite</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div id="wrap">
 
 <div id="top">
-<pre class="logo"> ██╗  ██╗<b>██████╗ </b>
- ██║ ██╔╝<b>╚════██╗</b>
- █████╔╝ <b> █████╔╝</b>
- ██╔═██╗ <b>██╔═══╝ </b>
- ██║  ██╗<b>███████╗</b>
- ╚═╝  ╚═╝<b>╚══════╝</b></pre>
+<pre class="logo"> ██╗  ██╗<b>██╗████████╗███████╗</b>
+ ██║ ██╔╝<b>██║╚══██╔══╝██╔════╝</b>
+ █████╔╝ <b>██║   ██║   █████╗  </b>
+ ██╔═██╗ <b>██║   ██║   ██╔══╝  </b>
+ ██║  ██╗<b>██║   ██║   ███████╗</b>
+ ╚═╝  ╚═╝<b>╚═╝   ╚═╝   ╚══════╝</b></pre>
   <div>
-    <a class="name" href="index.html">KernelProject2</a>
+    <a class="name" href="index.html">Kite</a>
     <p class="tag">root:~# <span>a kernel that runs Linux programs as they are</span></p>
   </div>
 </div>
@@ -33,14 +33,14 @@
 <div id="body">
 <div id="main">
 
-  <p class="lead">KernelProject2 is a kernel written from scratch in Rust. It answers Linux's
+  <p class="lead">Kite is a kernel written from scratch in Rust. It answers Linux's
   system calls the way Linux does, so you can take a program out of Ubuntu, copy it in, and run
   it. <a href="about.html">How it works</a></p>
 
   <div class="thumbs">
     <a href="screenshots.html#neverball"><img src="images/neverball.jpg" alt="Neverball, a 3D game, running in Vela"></a>
     <a href="screenshots.html#software"><img src="images/software.jpg" alt="Software, the app store"></a>
-    <a href="screenshots.html#vela"><img src="images/vela.jpg" alt="The Vela desktop with a terminal open"></a>
+    <a href="screenshots.html#lumen"><img src="images/lumen.jpg" alt="Lumen, the desktop, with a terminal open"></a>
   </div>
   <p class="more"><a href="screenshots.html">More screenshots</a></p>
 
@@ -77,7 +77,7 @@
   <div class="post">
     <h2>An installer, and more than one CPU</h2>
     <p class="date">October 13, 2026</p>
-    <p><code>install</code> puts KernelProject2 on a hard disk so it starts without the ISO: a
+    <p><code>install</code> puts Kite on a hard disk so it starts without the ISO: a
     GPT partition table, a FAT32 boot partition with the kernel, and an ext2 home that becomes
     <code>/root</code>. All three are written by our own code, and the test checks the result
     with Linux's own tools before booting it with UEFI firmware.</p>
@@ -94,7 +94,7 @@
     <tr><td class="d">Oct 13</td><td class="h"><a href="https://github.com/XenoTechWorks/KernelProject2/commit/c79034d">c79034d</a></td><td>Software packages: games and apps from Ubuntu, installed to the disk</td></tr>
     <tr><td class="d">Oct 13</td><td class="h"><a href="https://github.com/XenoTechWorks/KernelProject2/commit/35455a2">35455a2</a></td><td>Files, remade after Vista&rsquo;s Explorer; a picture viewer</td></tr>
     <tr><td class="d">Oct 13</td><td class="h"><a href="https://github.com/XenoTechWorks/KernelProject2/commit/5957ffe">5957ffe</a></td><td>More than one CPU</td></tr>
-    <tr><td class="d">Oct 13</td><td class="h"><a href="https://github.com/XenoTechWorks/KernelProject2/commit/7184800">7184800</a></td><td>An installer: KernelProject2 on a disk, booting with UEFI</td></tr>
+    <tr><td class="d">Oct 13</td><td class="h"><a href="https://github.com/XenoTechWorks/KernelProject2/commit/7184800">7184800</a></td><td>An installer: Kite on a disk, booting with UEFI</td></tr>
     <tr><td class="d">Oct 13</td><td class="h"><a href="https://github.com/XenoTechWorks/KernelProject2/commit/e2c83be">e2c83be</a></td><td>Vela: a Welcome window, after Vista&rsquo;s Welcome Center</td></tr>
     <tr><td class="d">Oct 13</td><td class="h"><a href="https://github.com/XenoTechWorks/KernelProject2/commit/559f370">559f370</a></td><td>A boot splash: Vela&rsquo;s orb, the name, a progress bar and the current step</td></tr>
     <tr><td class="d">Oct 13</td><td class="h"><a href="https://github.com/XenoTechWorks/KernelProject2/commit/ff03817">ff03817</a></td><td>Boot messages like Linux&rsquo;s, Vela at boot, Personalize, dock tooltips</td></tr>
@@ -136,7 +136,7 @@
       <dt>Runs in</dt><dd>QEMU</dd>
       <dt>CPUs</dt><dd>up to 16</dd>
       <dt>Installs</dt><dd>to disk (UEFI)</dd>
-      <dt>Desktop</dt><dd>Vela</dd>
+      <dt>Desktop</dt><dd>Lumen</dd>
       <dt>3D</dt><dd>OpenGL 4.5, Vulkan 1.4</dd>
       <dt>Apps to install</dt><dd>18</dd>
       <dt>Written in</dt><dd>Rust, Zig, C++</dd>
@@ -163,7 +163,7 @@
 </div>
 </div>
 
-<div id="foot">KernelProject2 by XenoTechWorks &middot; <a href="https://github.com/XenoTechWorks/KernelProject2">GitHub</a></div>
+<div id="foot">Kite by XenoTechWorks &middot; <a href="https://github.com/XenoTechWorks/KernelProject2">GitHub</a></div>
 
 </div>
 </body>

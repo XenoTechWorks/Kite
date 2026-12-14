@@ -1,4 +1,4 @@
-module kernelproject2
+module kite
 
 go 1.27
 

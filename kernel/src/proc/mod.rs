@@ -170,6 +170,8 @@ pub struct Process {
     /// Process id: the thread group.
     pub tgid: u32,
     pub ppid: u32,
+    /// Orphans among its descendants become its children rather than init's (on the first thread).
+    pub subreaper: bool,
     pub pgid: u32,
     pub sid: u32,
     pub state: State,
@@ -309,6 +311,11 @@ pub fn current() -> &'static mut Process {
     sched().procs.get_mut(&pid).expect("current process missing")
 }
 
+/// Who is asking: the running program's identity, or root's while the kernel is still starting.
+pub fn asking() -> Credentials {
+    running().and_then(get).map_or(Credentials::ROOT, |p| p.creds)
+}
+
 /// A task by thread id.
 pub fn get(pid: u32) -> Option<&'static mut Process> {
     sched().procs.get_mut(&pid).map(|p| &mut **p).filter(|p| p.state != State::Dead)
@@ -375,6 +382,7 @@ fn new_task(pid: u32, mem: Arc<Shared<Memory>>, files: Arc<Shared<Files>>, handl
         tgid: pid,
         creds: Credentials::ROOT,
         ppid: 0,
+        subreaper: false,
         pgid: pid,
         sid: pid,
         state: State::Runnable,
@@ -642,12 +650,21 @@ fn finish_process(status: i32) -> ! {
     let tgid = p.tgid;
     timer::remove(tgid);
     ptrace::tracer_gone(tgid);
+    // Its children go to the nearest process above that adopts orphans, or else to init.
+    let ppid = p.ppid;
+    let mut adopter = ppid;
+    while let Some(up) = get(adopter)
+        && adopter > 1
+        && !(up.subreaper && up.state.alive())
+    {
+        adopter = up.ppid;
+    }
+    let adopter = if get(adopter).is_some() { adopter.max(1) } else { 1 };
     for child in all() {
         if child.ppid == tgid {
-            child.ppid = 1;
+            child.ppid = adopter;
         }
     }
-    let ppid = p.ppid;
     if p.pid == tgid {
         p.state = State::Zombie(status);
     } else {

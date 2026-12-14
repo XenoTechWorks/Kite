@@ -1,4 +1,4 @@
-Vela's wallpapers: photos from Wikimedia Commons, each under its own free license.
+Lumen's wallpapers: photos from Wikimedia Commons, each under its own free license.
 All were cropped to 16:10 and scaled to 1280x800 (and 192x120 in thumbs/), saved as JPEG.
 
 lake-tahoe.jpg: Lake Tahoe

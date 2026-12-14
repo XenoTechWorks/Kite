@@ -263,16 +263,6 @@ fn goUp() void {
 
 // ---- opening things ----
 
-const env = [_:null]?[*:0]const u8{
-    rt.library_path,
-    "PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/games",
-    "HOME=/root",
-    "USER=root",
-    "TERM=linux",
-    "LANG=C.UTF-8",
-    null,
-};
-
 /// Starts a program on its own (not waiting), in the current folder.
 fn launch(program: [*:0]const u8, arg: ?[*:0]const u8) void {
     const pid = sys.syscall0(sys.nr.fork);
@@ -281,7 +271,7 @@ fn launch(program: [*:0]const u8, arg: ?[*:0]const u8) void {
     var cdir: [1025]u8 = undefined;
     if (rt.cstr(&cdir, path())) |d| _ = sys.syscall1(sys.nr.chdir, @intFromPtr(d));
     const argv = [_:null]?[*:0]const u8{ program, arg, null };
-    _ = sys.syscall3(sys.nr.execve, @intFromPtr(program), @intFromPtr(&argv), @intFromPtr(&env));
+    _ = sys.syscall3(sys.nr.execve, @intFromPtr(program), @intFromPtr(&argv), @intFromPtr(rt.environ));
     sys.exit(127);
 }
 
@@ -708,7 +698,8 @@ fn itemAt(x: i32, y: i32) ?usize {
 }
 
 const Place = struct { label: []const u8, path: []const u8, icon: []const u8 };
-const places = [_]Place{
+/// (Home is filled in by main: it depends on who this is.)
+var places = [_]Place{
     .{ .label = "Home", .path = "/root", .icon = "user-home" },
     .{ .label = "Computer", .path = "/", .icon = "computer" },
     .{ .label = "Programs", .path = "/bin", .icon = "application-x-executable" },
@@ -1303,11 +1294,12 @@ fn fitName(s: []const u8) []const u8 {
 }
 
 pub fn main(args: rt.Args) u8 {
+    places[0].path = rt.getenv("HOME") orelse "/root";
     const start = args.get(1) orelse blk: {
         const r = sys.check(sys.syscall2(sys.nr.getcwd, @intFromPtr(&path_buf), path_buf.len));
         break :blk switch (r) {
             .ok => |n| path_buf[0 .. n - 1],
-            .err => "/root",
+            .err => places[0].path,
         };
     };
     var start_buf: [1024]u8 = undefined;

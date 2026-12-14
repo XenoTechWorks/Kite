@@ -31,7 +31,7 @@ struct Custom {
 };
 
 int main() {
-    std::vector<std::string> words = {"exceptions", "on", "KernelProject2"};
+    std::vector<std::string> words = {"exceptions", "on", "Kite"};
     std::map<std::string, int> lengths;
     for (const auto &w : words) lengths[w] = static_cast<int>(w.size());
     check("std::vector, std::map, std::string", lengths["exceptions"] == 10 && words.size() == 3);

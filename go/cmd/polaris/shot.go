@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"kernelproject2/ui"
+	"kite/ui"
 )
 
 func shot(args []string) {

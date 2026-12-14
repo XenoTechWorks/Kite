@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const rt = @import("lib/rt.zig");
+const file = @import("lib/file.zig");
 const sys = rt.sys;
 pub const _start = rt._start;
 comptime {
@@ -67,11 +68,30 @@ fn formatTime(t: i64, buf: []u8) []const u8 {
     return std.fmt.bufPrint(buf, "{d}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}", .{ y, m, d, rem / 3600, rem % 3600 / 60 }) catch "";
 }
 
+/// The name an id has in /etc/passwd or /etc/group ("name:x:id:..."), or else the number.
+fn nameOf(list: [*:0]const u8, id: u32, buf: []u8) []const u8 {
+    const Kept = struct {
+        var texts: [2]?[]const u8 = @splat(null);
+    };
+    const slot = &Kept.texts[@intFromBool(std.mem.endsWith(u8, std.mem.span(list), "group"))];
+    if (slot.* == null) slot.* = file.read(list) catch "";
+    var lines = std.mem.splitScalar(u8, slot.*.?, '\n');
+    while (lines.next()) |line| {
+        var fields = std.mem.splitScalar(u8, line, ':');
+        const name = fields.next() orelse continue;
+        _ = fields.next();
+        if ((std.fmt.parseInt(u32, fields.next() orelse "", 10) catch continue) == id) return name;
+    }
+    return std.fmt.bufPrint(buf, "{d}", .{id}) catch "?";
+}
+
 fn showLong(dir: []const u8, e: Entry) void {
     var mode: [10]u8 = undefined;
     modeString(e.st.mode, &mode);
     var tbuf: [32]u8 = undefined;
-    rt.out.print("{s} {d:>2} root root {d:>8} {s} {s}{s}{s}", .{ &mode, e.st.nlink, @as(u64, @intCast(@max(e.st.size, 0))), formatTime(e.st.mtime, &tbuf), color(e.st), e.name, reset() });
+    var ubuf: [16]u8 = undefined;
+    var gbuf: [16]u8 = undefined;
+    rt.out.print("{s} {d:>2} {s:<8} {s:<8} {d:>8} {s} {s}{s}{s}", .{ &mode, e.st.nlink, nameOf("/etc/passwd", e.st.uid, &ubuf), nameOf("/etc/group", e.st.gid, &gbuf), @as(u64, @intCast(@max(e.st.size, 0))), formatTime(e.st.mtime, &tbuf), color(e.st), e.name, reset() });
     if (e.st.mode & sys.S_IFMT == sys.S_IFLNK) {
         var pbuf: [1024]u8 = undefined;
         var target: [512]u8 = undefined;

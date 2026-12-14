@@ -1,4 +1,4 @@
-# KernelProject2's SSH server (Ubuntu's sshd). Start it with:
+# Kite's SSH server (Ubuntu's sshd). Start it with:
 #     ssh-keygen -A          (once a boot: makes this machine's host keys)
 #     /usr/sbin/sshd
 # Log in with a key in ~/.ssh/authorized_keys, or as a user with a password (passwd).

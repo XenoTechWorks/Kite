@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"kernelproject2/wayland"
+	"kite/wayland"
 )
 
 type dot struct {

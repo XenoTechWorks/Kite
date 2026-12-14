@@ -43,10 +43,10 @@ pub fn warn(text: &str) {
 static CMDLINE: Once<String> = Once::new();
 
 /// The kernel command line: the bootloader's (limine.conf), then whatever QEMU adds with
-/// `-fw_cfg name=opt/kernelproject2/cmdline,string=...`.
+/// `-fw_cfg name=opt/kite/cmdline,string=...`.
 pub fn set_cmdline(from_bootloader: &str) {
     let mut line = String::from(from_bootloader.trim());
-    if let Some(extra) = crate::arch::fwcfg::read_file("opt/kernelproject2/cmdline") {
+    if let Some(extra) = crate::arch::fwcfg::read_file("opt/kite/cmdline") {
         if let Ok(extra) = core::str::from_utf8(&extra) {
             if !line.is_empty() && !extra.trim().is_empty() {
                 line.push(' ');

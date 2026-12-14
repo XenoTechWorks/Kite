@@ -34,6 +34,9 @@ pub const Role = enum(u32) {
     popup,
     /// Frameless, over everything, without the keyboard or room of its own (a tooltip).
     tooltip,
+    /// Frameless, the whole screen, over everything, and the only one with the keyboard and the
+    /// pointer while it's there (a locked screen). Root only.
+    lock,
 };
 
 /// A normal window, as a taskbar sees it.
@@ -191,8 +194,8 @@ pub const Window = struct {
         var arg = extern struct { role: u32, x: i32, y: i32, w: u32, h: u32, radius: u32 }{ .role = @intFromEnum(role), .x = x, .y = y, .w = w, .h = h, .radius = radius };
         if (ioctl(self.fd, WINDOW_ROLE, @intFromPtr(&arg)) != .ok) return false;
         const screen = self.screenSize();
-        const size_w = if (role == .desktop) screen.w else w;
-        const size_h = if (role == .desktop) screen.h else h;
+        const size_w = if (role == .desktop or role == .lock) screen.w else w;
+        const size_h = if (role == .desktop or role == .lock) screen.h else h;
         if (size_w != self.canvas.w or size_h != self.canvas.h) {
             const c = Canvas.init(size_w, size_h) orelse return false;
             self.canvas.deinit();

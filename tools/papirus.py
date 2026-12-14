@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Renders the Papirus icons Vela uses into rootfs/usr/share/icons/papirus/<size>x<size>/<name>.png.
+"""Renders the Papirus icons Lumen uses into rootfs/usr/share/icons/papirus/<size>x<size>/<name>.png.
 
-Vela reads PNGs only (lib/png.zig), and Papirus is SVG, so this rasterizes the same names the
+Our programs read PNGs only (lib/png.zig), and Papirus is SVG, so this rasterizes the same names the
 Oxygen theme in rootfs has, at the same sizes. Needs Papirus installed (/usr/share/icons/Papirus,
 or PAPIRUS=dir) and librsvg's Python binding (gi + Rsvg). Run on the host: python3 tools/papirus.py
 """
@@ -52,7 +52,7 @@ def render(svg, size, out):
     surface.write_to_png(out)
 
 
-# The Oxygen theme's names (what Vela uses), plus what the Lumen panel's menu shows.
+# The Oxygen theme's names (what the apps use), plus what the panel's menu shows.
 extra = ["applications-graphics", "internet-web-browser", "utilities-system-monitor", "preferences-system"]
 names = sorted(set(f[:-4] for f in os.listdir(os.path.join(oxygen, "48x48")) if f.endswith(".png")) | set(extra))
 missing = []
@@ -68,5 +68,5 @@ with open(os.path.join(dest, "README"), "w") as f:
     f.write("Papirus icon theme (https://github.com/PapirusDevelopmentTeam/papirus-icon-theme),\n"
             "GPL-3.0, rendered to PNG by tools/papirus.py.\n")
 for name, size in missing:
-    print(f"not in Papirus: {name} at {size} (Vela falls back to Oxygen)", file=sys.stderr)
+    print(f"not in Papirus: {name} at {size} (Oxygen's is used)", file=sys.stderr)
 print(f"{len(names) * len(sizes) - len(missing)} icons in {dest}")

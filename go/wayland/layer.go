@@ -72,7 +72,7 @@ func NewLayer(a *App, o LayerOptions) (*Layer, error) {
 	})
 	ns := o.Namespace
 	if ns == "" {
-		ns = "kernelproject2"
+		ns = "kite"
 	}
 	c.Request(a.layerShell, 0, l.layerID, l.ID, uint32(0), o.Layer, ns)
 	c.Request(l.layerID, 0, uint32(o.W), uint32(o.H))

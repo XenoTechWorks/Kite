@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Boots out/kernelproject2.iso in QEMU. The screen opens in a QEMU window; the serial log (kernel
+# Boots out/kite.iso in QEMU. The screen opens in a QEMU window; the serial log (kernel
 # messages + a second terminal) goes to out/serial.log (or this terminal with SERIAL=stdio).
 #
-#   ./run.sh                     window, straight to the desktop (Vela)
+#   ./run.sh                     window: the login screen, then the desktop (Lumen)
+#   ./run.sh --uefi              the same with UEFI firmware, so Kite's own bootloader starts it (else Limine does)
 #   ./run.sh --vscode            screen in a browser tab (VSCodium Simple Browser) via noVNC
 #   ./run.sh --text              no window, no desktop: the shell runs right here over the serial port
 #   ./run.sh --installed FILE    boot a disk `install` put the system on (UEFI firmware, no ISO)
+#   OVMF=FILE ./run.sh --uefi    which UEFI firmware (found by itself on Ubuntu, Arch and Fedora)
 #   CPUS=2 ./run.sh              how many CPUs (default 4)
 #   MEM=2G ./run.sh              how much RAM (default 1G; games want more)
 #   AUDIO=pa ./run.sh            another QEMU sound driver (pipewire is the default; none: silent)
@@ -14,24 +16,38 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")" && pwd)"
-arch="${KP2_ARCH:-x86_64}"
+arch="${KITE_ARCH:-x86_64}"
 # DISPLAY_BACKEND=gtk (default), sdl, or anything QEMU's -display takes:
 # DISPLAY_BACKEND=gtk,gl=on ./run.sh
 display=(-display "${DISPLAY_BACKEND:-gtk}")
-boot=(-cdrom "$root/out/kernelproject2.iso")
+boot=(-cdrom "$root/out/kite.iso")
 disk=()
 text=0
+# The UEFI firmware for QEMU, where distributions put it.
+find_ovmf() {
+    local f
+    for f in "${OVMF:-}" /usr/share/ovmf/OVMF.fd /usr/share/edk2/x64/OVMF.4m.fd /usr/share/edk2/ovmf/OVMF.stateless.fd; do
+        if [[ -n "$f" && -f "$f" ]]; then echo "$f"; return; fi
+    done
+    echo "No UEFI firmware for QEMU: install ovmf (Ubuntu) or edk2-ovmf (Arch, Fedora), or set OVMF" >&2
+    return 1
+}
 if [[ -f "$root/out/disk.img" ]]; then
     disk=(-drive "file=$root/out/disk.img,if=none,id=home,format=raw" -device virtio-blk-pci,drive=home,disable-legacy=on)
 fi
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --text)
-            display=(-display none -fw_cfg name=opt/kernelproject2/cmdline,string=text)
+            display=(-display none -fw_cfg name=opt/kite/cmdline,string=text)
             text=1
             shift ;;
+        --uefi)
+            ovmf="$(find_ovmf)"
+            boot+=(-bios "$ovmf")
+            shift ;;
         --installed)
-            boot=(-bios /usr/share/ovmf/OVMF.fd)
+            ovmf="$(find_ovmf)"
+            boot=(-bios "$ovmf")
             disk=(-drive "file=$2,if=none,id=home,format=raw" -device virtio-blk-pci,drive=home,disable-legacy=on)
             shift 2 ;;
         --vscode)
@@ -64,7 +80,7 @@ if [[ "$arch" == "aarch64" ]]; then
         exit 1
     fi
     if [[ ! -d "$root/out/arm" ]]; then
-        echo "Run: KP2_ARCH=aarch64 ./build.sh" >&2
+        echo "Run: KITE_ARCH=aarch64 ./build.sh" >&2
         exit 1
     fi
     arm_args=()
@@ -124,4 +140,4 @@ sound=(-audiodev "${AUDIO:-pipewire},id=snd0" -device virtio-sound-pci,audiodev=
 qemu-system-x86_64 -M q35 "${accel[@]}" -cpu max -m "${MEM:-1G}" -smp "${CPUS:-4}" "${boot[@]}" \
     -device virtio-tablet-pci,disable-legacy=on "${sound[@]}" \
     -netdev user,id=n0 -device virtio-net-pci,netdev=n0,disable-legacy=on \
-    "${serial[@]}" -no-reboot "${display[@]}" "${disk[@]}" "$@"
+    "${serial[@]}" "${display[@]}" "${disk[@]}" "$@"

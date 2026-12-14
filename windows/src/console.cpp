@@ -20,7 +20,7 @@ constexpr DWORD ENABLE_PROCESSED_OUTPUT = 0x1;
 constexpr DWORD ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x4;
 
 WORD current_attributes = 0x07;  // light grey on black
-std::string title = "KernelProject2";
+std::string title = "Kite";
 
 bool is_terminal(HANDLE h) { return isatty(handles::fd_of(h)); }
 

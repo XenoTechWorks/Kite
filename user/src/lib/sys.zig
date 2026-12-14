@@ -1,7 +1,8 @@
 //! Linux x86-64 system calls, made directly with the `syscall` instruction. These programs use no libc
-//! and none of Zig's OS layer, so they run on KernelProject2 and on real Linux alike.
+//! and none of Zig's OS layer, so they run on Kite and on real Linux alike.
 
 pub const nr = struct {
+    pub const geteuid = 107;
     pub const read = 0;
     pub const write = 1;
     pub const open = 2;

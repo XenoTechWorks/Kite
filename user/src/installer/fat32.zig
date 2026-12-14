@@ -84,7 +84,7 @@ pub fn make(d: Disk, first: u64, count: u64, items: []const Item, progress: Prog
     // The boot sector, the FSInfo sector, and their backups at 6 and 7.
     var boot: [512]u8 = @splat(0);
     boot[0..3].* = .{ 0xEB, 0x58, 0x90 };
-    @memcpy(boot[3..11], "KP2 1.0 ");
+    @memcpy(boot[3..11], "KITE1.0 ");
     std.mem.writeInt(u16, boot[11..13], 512, .little);
     boot[13] = @intCast(spc);
     std.mem.writeInt(u16, boot[14..16], reserved, .little);
@@ -102,7 +102,7 @@ pub fn make(d: Disk, first: u64, count: u64, items: []const Item, progress: Prog
     boot[66] = 0x29;
     const volume_id = randomId();
     @memcpy(boot[67..71], volume_id[0..4]);
-    @memcpy(boot[71..82], "KP2 BOOT   ");
+    @memcpy(boot[71..82], "KITE BOOT  ");
     @memcpy(boot[82..90], "FAT32   ");
     boot[510] = 0x55;
     boot[511] = 0xAA;

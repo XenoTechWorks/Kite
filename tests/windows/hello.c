@@ -1,5 +1,5 @@
 /* An ordinary Windows console program, built with mingw-w64 (the GCC Windows toolchain) into a real
- * hello.exe. Nothing about it knows about KernelProject2. */
+ * hello.exe. Nothing about it knows about Kite. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

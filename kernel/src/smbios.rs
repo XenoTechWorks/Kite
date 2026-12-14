@@ -11,7 +11,7 @@ pub struct Dmi {
 }
 
 /// Copies `len` bytes of physical memory (mapping the pages as needed).
-fn read_phys(phys: u64, len: usize) -> Vec<u8> {
+pub fn read_phys(phys: u64, len: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(len);
     let mut at = phys;
     while out.len() < len {

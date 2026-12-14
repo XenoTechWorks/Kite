@@ -6,12 +6,12 @@
 #     software/build-in-container.sh        (after build.sh has staged the root)
 #
 # The container's home (its .deb cache, its own SDL build against Ubuntu's C library) is kept in
-# ~/.cache/kernelproject2/ubuntu-home, so a second run downloads nothing.
+# ~/.cache/kite/ubuntu-home, so a second run downloads nothing.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-stage="${KP2_STAGE:-$HOME/.cache/kernelproject2/root}"
-home="$HOME/.cache/kernelproject2/ubuntu-home"
+stage="${KITE_STAGE:-$HOME/.cache/kite/root}"
+home="$HOME/.cache/kite/ubuntu-home"
 image="docker.io/library/ubuntu:24.04"
 
 [[ -d "$stage" ]] || { echo "software/build-in-container.sh: no staged root at $stage: run build.sh first" >&2; exit 1; }
@@ -27,7 +27,7 @@ packages="python3 gcc g++ libc6-dev cmake make curl ca-certificates dpkg-dev apt
 
 exec nice podman run --rm --userns=keep-id:uid=0,gid=0 \
     -v "$root:$root" -v "$stage:/stage:ro" -v "$home:/root" \
-    -e HOME=/root -e KP2_STAGE=/stage -e JOBS="${JOBS:-2}" -w "$root" \
+    -e HOME=/root -e KITE_STAGE=/stage -e JOBS="${JOBS:-2}" -w "$root" \
     "$image" bash -euc "
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq

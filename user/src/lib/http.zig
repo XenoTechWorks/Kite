@@ -78,7 +78,7 @@ pub fn getToFile(url: []const u8, path: [*:0]const u8, progress: ?Progress) Erro
     };
     defer sys.close(fd);
     var req: [1200]u8 = undefined;
-    const request = std.fmt.bufPrint(&req, "GET {s} HTTP/1.0\r\nHost: {s}\r\nUser-Agent: KernelProject2\r\nConnection: close\r\n\r\n", .{ u.path, u.host }) catch return error.BadUrl;
+    const request = std.fmt.bufPrint(&req, "GET {s} HTTP/1.0\r\nHost: {s}\r\nUser-Agent: Kite\r\nConnection: close\r\n\r\n", .{ u.path, u.host }) catch return error.BadUrl;
     rt.writeAll(fd, request);
 
     const out: i32 = switch (sys.open(path, sys.O_WRONLY | sys.O_CREAT | sys.O_TRUNC, 0o644)) {
@@ -132,7 +132,7 @@ pub fn get(url: []const u8, progress: ?Progress) Error![]u8 {
     defer sys.close(fd);
 
     var req: [1200]u8 = undefined;
-    const request = std.fmt.bufPrint(&req, "GET {s} HTTP/1.0\r\nHost: {s}\r\nUser-Agent: KernelProject2\r\nConnection: close\r\n\r\n", .{ u.path, u.host }) catch return error.BadUrl;
+    const request = std.fmt.bufPrint(&req, "GET {s} HTTP/1.0\r\nHost: {s}\r\nUser-Agent: Kite\r\nConnection: close\r\n\r\n", .{ u.path, u.host }) catch return error.BadUrl;
     rt.writeAll(fd, request);
 
     var data = std.ArrayList(u8).empty;

@@ -1,4 +1,4 @@
-// polaris: KernelProject2's web browser (named after the North Star, for finding your way), a
+// polaris: Kite's web browser (named after the North Star, for finding your way), a
 // window in Lumen. An address bar (addresses, or searches
 // that go to DuckDuckGo), back, forward and reload, and the page: HTML laid out as text with
 // clickable links (page.go). Pages come over the network with Go's own HTTP and TLS.
@@ -16,8 +16,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"kernelproject2/ui"
-	"kernelproject2/wayland"
+	"kite/ui"
+	"kite/wayland"
 )
 
 const (

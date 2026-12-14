@@ -3,21 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>About - KernelProject2</title>
+<title>About - Kite</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div id="wrap">
 
 <div id="top">
-<pre class="logo"> ██╗  ██╗<b>██████╗ </b>
- ██║ ██╔╝<b>╚════██╗</b>
- █████╔╝ <b> █████╔╝</b>
- ██╔═██╗ <b>██╔═══╝ </b>
- ██║  ██╗<b>███████╗</b>
- ╚═╝  ╚═╝<b>╚══════╝</b></pre>
+<pre class="logo"> ██╗  ██╗<b>██╗████████╗███████╗</b>
+ ██║ ██╔╝<b>██║╚══██╔══╝██╔════╝</b>
+ █████╔╝ <b>██║   ██║   █████╗  </b>
+ ██╔═██╗ <b>██║   ██║   ██╔══╝  </b>
+ ██║  ██╗<b>██║   ██║   ███████╗</b>
+ ╚═╝  ╚═╝<b>╚═╝   ╚═╝   ╚══════╝</b></pre>
   <div>
-    <a class="name" href="index.html">KernelProject2</a>
+    <a class="name" href="index.html">Kite</a>
     <p class="tag">root:~# <span>a kernel that runs Linux programs as they are</span></p>
   </div>
 </div>
@@ -39,7 +39,7 @@
   something, it asks the kernel with a <em>system call</em>: a number plus some arguments. On
   Linux, <code>read</code> is 0, <code>write</code> is 1 and <code>execve</code> is 59.</p>
 
-  <p>KernelProject2 answers those same numbers the same way Linux does. If it gets the answers
+  <p>Kite answers those same numbers the same way Linux does. If it gets the answers
   right, a Linux program can't tell it isn't on Linux. This is the trick WSL1 used. It means I
   don't have to port anything: I take a program out of Ubuntu, copy it in, and see what breaks.
   When a program asks for a call the kernel doesn't have yet, the kernel logs it, and that's
@@ -57,7 +57,7 @@
     <tr><td>Network</td><td>virtio-net, ARP, IPv4, ICMP, UDP, TCP, Unix sockets</td></tr>
     <tr><td>Graphics</td><td>a compositor for windows over the console, mouse and keyboard focus</td></tr>
     <tr><td>3D</td><td>OpenGL 4.5 and Vulkan 1.4 through Mesa (llvmpipe, lavapipe), drawn by the processor</td></tr>
-    <tr><td>Desktop</td><td>Vela: glass bar and dock, star menu, Personalize, a Welcome window, a terminal, Files</td></tr>
+    <tr><td>Desktop</td><td>Lumen, a Wayland compositor: a login screen, a panel, a terminal, Files, a web browser; it runs GTK apps too</td></tr>
     <tr><td>Software</td><td>an app store: 18 games and apps from Ubuntu, kept on the disk, with dependencies</td></tr>
     <tr><td>CPUs</td><td>every CPU the bootloader finds, one big kernel lock</td></tr>
     <tr><td>Install</td><td>GPT, FAT32 and ext2 written by our own installer; boots with UEFI</td></tr>
@@ -100,7 +100,7 @@
     <div>
       <ul>
         <li>Started October 2026</li>
-        <li>Boots with Limine</li>
+        <li>Boots with its own UEFI bootloader (Limine without UEFI)</li>
         <li>x86-64</li>
         <li>Rust, Zig, C++</li>
       </ul>
@@ -117,7 +117,7 @@
 </div>
 </div>
 
-<div id="foot">KernelProject2 by XenoTechWorks &middot; <a href="https://github.com/XenoTechWorks/KernelProject2">GitHub</a></div>
+<div id="foot">Kite by XenoTechWorks &middot; <a href="https://github.com/XenoTechWorks/KernelProject2">GitHub</a></div>
 
 </div>
 </body>

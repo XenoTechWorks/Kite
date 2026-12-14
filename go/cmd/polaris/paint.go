@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"kernelproject2/ui"
+	"kite/ui"
 )
 
 // paintPage draws p's runs, with page point (0, 0) at (offX, offY), within clip.

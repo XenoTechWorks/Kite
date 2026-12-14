@@ -3,6 +3,6 @@
 	pager = cat
 [user]
 	name = root
-	email = root@kernelproject2
+	email = root@kite
 [init]
 	defaultBranch = main

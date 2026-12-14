@@ -4,7 +4,7 @@
 #
 #   libGL.so.1                  OpenGL as programs link it (glshim.c)
 #   libOpenGL.so.0              the same without GLX, as libGLU links it
-#   libVkLayer_KP2_present.so   Vulkan pictures into windows (present_layer.c, and its manifest)
+#   libVkLayer_KITE_present.so   Vulkan pictures into windows (present_layer.c, and its manifest)
 #   glcube, vkcube              a spinning cube each way, to try them
 set -euo pipefail
 
@@ -32,9 +32,9 @@ gcc -shared -fPIC -Wl,-soname,libOpenGL.so.0 -Wl,--no-as-needed -x c /dev/null \
     -L"$lib" -Wl,-rpath-link,"$lib" -l:libOSMesa.so.8 -o "$lib/libOpenGL.so.0"
 
 gcc -O2 -shared -fPIC -Wall -fvisibility=hidden -I"$vulkan_include" \
-    "$here/present_layer.c" -o "$lib/libVkLayer_KP2_present.so" -ldl -lpthread
+    "$here/present_layer.c" -o "$lib/libVkLayer_KITE_present.so" -ldl -lpthread
 mkdir -p "$TREE/usr/share/vulkan/implicit_layer.d"
-cp "$here/present_layer.json" "$TREE/usr/share/vulkan/implicit_layer.d/kp2_present.json"
+cp "$here/present_layer.json" "$TREE/usr/share/vulkan/implicit_layer.d/kite_present.json"
 
 LD_LIBRARY_PATH="$tool_libs" "$glslang" -V --quiet --vn cube_vert -o "$work/vert.h" "$here/cube.vert"
 LD_LIBRARY_PATH="$tool_libs" "$glslang" -V --quiet --vn cube_frag -o "$work/frag.h" "$here/cube.frag"

@@ -9,13 +9,32 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 pub fn uname(out: u64) -> SysResult {
     // "Linux" as the system name, like WSL1 did: programs and scripts check it to pick Linux behaviour.
-    let fields = ["Linux", "kernelproject2", "6.12.0-kp2", "#1 KernelProject2 0.1", "x86_64", "(none)"];
+    let fields = ["Linux", "kite", "6.12.0-kite", "#1 Kite 0.1", "x86_64", "(none)"];
     let mut buf = [0u8; 65 * 6];
     for (i, f) in fields.iter().enumerate() {
         buf[i * 65..i * 65 + f.len()].copy_from_slice(f.as_bytes());
     }
     user::write(proc::current().space(), out, &buf)?;
     Ok(0)
+}
+
+/// reboot: restarts or switches off the machine. Root only. Nothing has to be written first: the
+/// disk is up to date whenever a system call that changed it has returned.
+pub fn reboot(magic: u32, magic2: u32, command: u32) -> SysResult {
+    if !proc::current().creds.is_root() {
+        return Err(EPERM);
+    }
+    // Linux's magic numbers (its author's and his daughters' birthdays), so that a stray call
+    // can't switch the machine off.
+    if magic != 0xfee1_dead || ![672274793, 85072278, 369367448, 537993216].contains(&magic2) {
+        return Err(EINVAL);
+    }
+    match command {
+        0 | 0x89AB_CDEF => Ok(0), // what Ctrl+Alt+Del does: nothing here either way
+        0x0123_4567 => crate::arch::power::restart(),
+        0x4321_FEDC | 0xCDEF_0123 => crate::arch::power::off(),
+        _ => Err(EINVAL),
+    }
 }
 
 fn write_time(ptr: u64, (secs, nanos): (u64, u64), micro: bool) -> SysResult {

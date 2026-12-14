@@ -24,5 +24,5 @@ total=$((10 + $# * wait))
         printf '%s\r' "$cmd"
         sleep "$wait"
     done
-) | timeout "$total" qemu-system-x86_64 -M q35 -m 1G -cdrom "$root/out/kernelproject2.iso" -serial stdio "${disk[@]}" \
+) | timeout "$total" qemu-system-x86_64 -M q35 -m 1G -cdrom "$root/out/kite.iso" -serial stdio "${disk[@]}" \
     -display none -no-reboot 2>/dev/null | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g'

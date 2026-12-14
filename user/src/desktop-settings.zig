@@ -1,13 +1,12 @@
-//! desktop-settings: Desktop Settings, for Lumen. The wallpaper (shared with Vela), the accent
-//! color the window in front's title bar takes (also Vela's), light or dark title bars, and a 24-
+//! desktop-settings: Desktop Settings, for Lumen. The wallpaper (the login screen's too), the
+//! accent color the window in front's title bar takes, light or dark title bars, and a 24-
 //! or 12-hour clock in the panel, and the sound's volume (/dev/mixer). Lumen and the panel pick
 //! changes up within a second or so.
 
 const std = @import("std");
 const rt = @import("lib/rt.zig");
 const gui = @import("lib/gui.zig");
-const wallpaper = @import("vela/wallpaper.zig");
-const settings = @import("vela/settings.zig");
+const wallpaper = @import("lumen/wallpaper.zig");
 const lumenconf = @import("lib/lumenconf.zig");
 pub const _start = rt._start;
 comptime {
@@ -55,11 +54,11 @@ fn pickedWallpaper(_: *gui.App, _: ?*anyopaque) void {
 
 fn pickedAccent(_: *gui.App, _: ?*anyopaque) void {
     const i = gui.selected(accents) orelse return;
-    if (i >= settings.colors.len) return;
-    settings.color = i;
-    settings.save();
+    if (i >= lumenconf.colors.len) return;
+    lumenconf.color = i;
+    lumenconf.save();
     var t: [64]u8 = undefined;
-    gui.setText(status, std.fmt.bufPrint(&t, "Accent color: {s}", .{settings.colors[i].label}) catch "");
+    gui.setText(status, std.fmt.bufPrint(&t, "Accent color: {s}", .{lumenconf.colors[i].label}) catch "");
 }
 
 fn switched(_: *gui.App, _: ?*anyopaque) void {
@@ -74,9 +73,8 @@ pub fn main(_: rt.Args) u8 {
         rt.err.write("desktop-settings: can't open a window\n");
         return 1;
     };
-    settings.load();
-    wallpaper.init();
     lumenconf.load();
+    wallpaper.init();
 
     walls = app.list();
     walls.expand = true;
@@ -89,10 +87,10 @@ pub fn main(_: rt.Args) u8 {
     walls.kind.list.on_select = .{ .f = pickedWallpaper };
 
     accents = app.list();
-    var labels: [settings.colors.len][]const u8 = undefined;
-    for (settings.colors, 0..) |c, i| labels[i] = c.label;
+    var labels: [lumenconf.colors.len][]const u8 = undefined;
+    for (lumenconf.colors, 0..) |c, i| labels[i] = c.label;
     gui.setItems(accents, &labels);
-    accents.kind.list.selected = settings.color;
+    accents.kind.list.selected = lumenconf.color;
     accents.kind.list.on_select = .{ .f = pickedAccent };
 
     clock24 = app.toggle(lumenconf.clock24, .{ .f = switched });

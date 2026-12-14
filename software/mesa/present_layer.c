@@ -1,5 +1,5 @@
 /*
-  VK_LAYER_KP2_present: Vulkan on screen, on KernelProject2.
+  VK_LAYER_KITE_present: Vulkan on screen, on Kite.
 
   Mesa's lavapipe (Vulkan on the processor) can draw, but only presents to X11, Wayland, or
   nowhere: "headless" surfaces, whose presented pictures go no further. Our SDL makes headless
@@ -8,7 +8,7 @@
   image into memory it can read, and sends it to the window on /dev/window, then lets the
   present go on as before.
 
-  Which window: SDL tells (KP2_VulkanSurfaceWindow, in our libSDL2); a program that made its
+  Which window: SDL tells (KITE_VulkanSurfaceWindow, in our libSDL2); a program that made its
   headless surface itself gets a window of its own.
 */
 #include <vulkan/vulkan.h>
@@ -284,7 +284,7 @@ static VKAPI_ATTR void VKAPI_CALL GetDeviceQueue2(VkDevice device, const VkDevic
 
 static int window_for(VkSurfaceKHR surface, VkExtent2D extent, int *own)
 {
-    int (*sdl)(uint64_t) = (int (*)(uint64_t))dlsym(RTLD_DEFAULT, "KP2_VulkanSurfaceWindow");
+    int (*sdl)(uint64_t) = (int (*)(uint64_t))dlsym(RTLD_DEFAULT, "KITE_VulkanSurfaceWindow");
     int fd = sdl ? sdl((uint64_t)surface) : -1;
     *own = 0;
     if (fd >= 0) return fd;
@@ -474,7 +474,7 @@ static PFN_vkVoidFunction ours(const char *name)
     return NULL;
 }
 
-EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL KP2_present_GetDeviceProcAddr(VkDevice device, const char *name)
+EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL KITE_present_GetDeviceProcAddr(VkDevice device, const char *name)
 {
     PFN_vkVoidFunction f = ours(name);
     if (f && strcmp(name, "vkCreateInstance") && strcmp(name, "vkDestroyInstance") && strcmp(name, "vkCreateDevice")) return f;
@@ -482,22 +482,22 @@ EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL KP2_present_GetDeviceProcAddr(Vk
     return d ? d->gdpa(device, name) : NULL;
 }
 
-EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL KP2_present_GetInstanceProcAddr(VkInstance instance, const char *name)
+EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL KITE_present_GetInstanceProcAddr(VkInstance instance, const char *name)
 {
     PFN_vkVoidFunction f = ours(name);
     if (f) return f;
-    if (strcmp(name, "vkGetDeviceProcAddr") == 0) return (PFN_vkVoidFunction)KP2_present_GetDeviceProcAddr;
+    if (strcmp(name, "vkGetDeviceProcAddr") == 0) return (PFN_vkVoidFunction)KITE_present_GetDeviceProcAddr;
     if (!instance) return NULL;
     Instance *in = find_instance(key(instance));
     return in ? in->gipa(instance, name) : NULL;
 }
 
 /* The loader asks for these by the names in the layer's manifest (present_layer.json). */
-EXPORT VKAPI_ATTR VkResult VKAPI_CALL KP2_present_NegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *v)
+EXPORT VKAPI_ATTR VkResult VKAPI_CALL KITE_present_NegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *v)
 {
     if (v->loaderLayerInterfaceVersion > 2) v->loaderLayerInterfaceVersion = 2;
-    v->pfnGetInstanceProcAddr = KP2_present_GetInstanceProcAddr;
-    v->pfnGetDeviceProcAddr = KP2_present_GetDeviceProcAddr;
+    v->pfnGetInstanceProcAddr = KITE_present_GetInstanceProcAddr;
+    v->pfnGetDeviceProcAddr = KITE_present_GetDeviceProcAddr;
     v->pfnGetPhysicalDeviceProcAddr = NULL;
     return VK_SUCCESS;
 }

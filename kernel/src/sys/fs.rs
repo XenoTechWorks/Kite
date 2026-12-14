@@ -361,6 +361,7 @@ pub fn openat(dirfd: i32, path_ptr: u64, flags: u32, mode: u32) -> SysResult {
 pub fn open_path(path: &str, flags: u32, mode: u32) -> SysResult {
     let p = proc::current();
     let follow = flags & O_NOFOLLOW == 0;
+    let mut made = false;
     let node = match fs::lookup(path, follow) {
         Ok(node) => {
             if flags & O_CREAT != 0 && flags & O_EXCL != 0 {
@@ -370,7 +371,8 @@ pub fn open_path(path: &str, flags: u32, mode: u32) -> SysResult {
         }
         Err(ENOENT) if flags & O_CREAT != 0 => {
             let (dir, name) = fs::parent_of(path)?;
-            let node = dir.create(&name, New::File(mode & 0o7777 & !p.files().umask))?;
+            let node = make(&dir, &name, New::File(mode & 0o7777 & !p.files().umask))?;
+            made = true;
             notify::changed(Some(&dir), &name, Some(&node), notify::IN_CREATE);
             node
         }
@@ -383,7 +385,8 @@ pub fn open_path(path: &str, flags: u32, mode: u32) -> SysResult {
             O_RDWR => 6,
             _ => 4,
         } | if flags & O_TRUNC != 0 { 2 } else { 0 };
-        if !allowed(&node, want) {
+        // (Whoever just made a file may write it, even if its permissions say read-only.)
+        if !made && !allowed(&node, want) {
             return Err(EACCES);
         }
         if flags & O_DIRECTORY != 0 && !node.is_dir() {
@@ -435,8 +438,41 @@ pub fn open_path(path: &str, flags: u32, mode: u32) -> SysResult {
 
 /// May this process touch the file that way? `want` is 4 to read, 2 to write, 1 to run.
 pub fn allowed(node: &Node, want: u32) -> bool {
-    let (uid, gid) = node.owner();
-    proc::current().creds.allows(node.st_mode() & 0o7777, uid, gid, want)
+    node.allows(want)
+}
+
+/// May this process add names to the folder?
+fn may_add(dir: &Node) -> Result<(), Errno> {
+    if allowed(dir, 3) { Ok(()) } else { Err(EACCES) }
+}
+
+/// May this process take `name` out of the folder (or put something else in its place)? In a
+/// "sticky" one, like /tmp, only if the file or the folder is its own.
+fn may_take(dir: &Node, name: &str) -> Result<(), Errno> {
+    may_add(dir)?;
+    let creds = &proc::current().creds;
+    if dir.mode_bits() & 0o1000 != 0 && !creds.is_root() && dir.owner().0 != creds.euid {
+        if let Ok(node) = dir.child(name) {
+            if node.owner().0 != creds.euid {
+                return Err(EPERM);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Makes something new in a folder: if that's allowed, and then it's the maker's.
+pub fn make(dir: &Node, name: &str, new: New) -> Result<alloc::sync::Arc<Node>, Errno> {
+    if dir.child(name).is_ok() {
+        return Err(EEXIST);
+    }
+    may_add(dir)?;
+    let node = dir.create(name, new)?;
+    let creds = proc::current().creds;
+    if (creds.euid, creds.egid) != (0, 0) {
+        node.set_owner(creds.euid, creds.egid)?;
+    }
+    Ok(node)
 }
 
 pub fn close(fd: i32) -> SysResult {
@@ -761,7 +797,7 @@ pub fn ioctl(fd: i32, request: u32, arg: u64) -> SysResult {
                 user::write_struct(p.space(), arg, &(window.input.lock().len() as u32))?;
                 Ok(0)
             }
-            // For a desktop (Vela): the screen's size, roles for its own windows, and a taskbar.
+            // For a desktop (Lumen): the screen's size, roles for its own windows, and a taskbar.
             WINDOW_SCREEN => {
                 let (w, h) = crate::console::pixel_size();
                 user::write_struct(p.space(), arg, &[w as u32, h as u32])?;
@@ -770,6 +806,10 @@ pub fn ioctl(fd: i32, request: u32, arg: u64) -> SysResult {
             WINDOW_ROLE => {
                 let r: RoleArg = user::read_struct(p.space(), arg)?;
                 let role = crate::console::Role::from(r.role).ok_or(EINVAL)?;
+                // Only root may lock the screen (the login screen does).
+                if role == crate::console::Role::Lock && !p.creds.is_root() {
+                    return Err(EPERM);
+                }
                 crate::console::window_set_role(window.id, role, r.x, r.y, r.w as i32, r.h as i32, r.radius as i32).ok_or(EINVAL)?;
                 Ok(0)
             }
@@ -1055,8 +1095,12 @@ pub fn chroot(path_ptr: u64) -> SysResult {
 
 pub fn chdir(path_ptr: u64) -> SysResult {
     let path = resolve(AT_FDCWD, path_ptr)?;
-    if !fs::lookup(&path, true)?.is_dir() {
+    let node = fs::lookup(&path, true)?;
+    if !node.is_dir() {
         return Err(ENOTDIR);
+    }
+    if !allowed(&node, 1) {
+        return Err(EACCES);
     }
     proc::current().files().cwd = path;
     Ok(0)
@@ -1077,7 +1121,7 @@ pub fn fchdir(fd: i32) -> SysResult {
 pub fn mkdirat(dirfd: i32, path_ptr: u64, mode: u32) -> SysResult {
     let path = resolve(dirfd, path_ptr)?;
     let (dir, name) = fs::parent_of(&path)?;
-    let node = dir.create(&name, New::Dir(mode & 0o7777 & !proc::current().files().umask))?;
+    let node = make(&dir, &name, New::Dir(mode & 0o7777 & !proc::current().files().umask))?;
     notify::changed(Some(&dir), &name, Some(&node), notify::IN_CREATE);
     Ok(0)
 }
@@ -1087,6 +1131,9 @@ pub fn unlinkat(dirfd: i32, path_ptr: u64, flags: u32) -> SysResult {
     let (dir, name) = fs::parent_of(&path)?;
     let node = dir.child(&name).ok();
     let last_name = node.as_ref().is_some_and(|n| n.is_dir() || n.nlink() <= 1);
+    if node.is_some() {
+        may_take(&dir, &name)?;
+    }
     dir.remove(&name, flags & AT_REMOVEDIR != 0)?;
     if let Some(node) = node {
         notify::removed(&dir, &name, &node, last_name);
@@ -1103,6 +1150,8 @@ pub fn renameat(olddir: i32, old_ptr: u64, newdir: i32, new_ptr: u64) -> SysResu
     let (odir, oname) = fs::parent_of(&old)?;
     let (ndir, nname) = fs::parent_of(&new)?;
     let node = odir.child(&oname)?;
+    may_take(&odir, &oname)?;
+    may_take(&ndir, &nname)?;
     fs::rename(&odir, &oname, &ndir, &nname)?;
     notify::moved(&odir, &oname, &ndir, &nname, &node);
     Ok(0)
@@ -1118,6 +1167,7 @@ pub fn linkat(olddir: i32, old_ptr: u64, newdir: i32, new_ptr: u64, flags: u32) 
         return Err(EPERM);
     }
     let (dir, name) = fs::parent_of(&new)?;
+    may_add(&dir)?;
     dir.add_link(&name, &node)?;
     notify::changed(Some(&dir), &name, Some(&node), notify::IN_CREATE);
     Ok(0)
@@ -1127,7 +1177,7 @@ pub fn symlinkat(target_ptr: u64, dirfd: i32, path_ptr: u64) -> SysResult {
     let target = user::read_cstr(proc::current().space(), target_ptr, 4096)?;
     let path = resolve(dirfd, path_ptr)?;
     let (dir, name) = fs::parent_of(&path)?;
-    let node = dir.create(&name, New::Symlink(&target))?;
+    let node = make(&dir, &name, New::Symlink(&target))?;
     notify::changed(Some(&dir), &name, Some(&node), notify::IN_CREATE);
     Ok(0)
 }
@@ -1143,7 +1193,7 @@ pub fn readlinkat(dirfd: i32, path_ptr: u64, buf: u64, size: usize) -> SysResult
 pub fn faccessat(dirfd: i32, path_ptr: u64, mode: u32) -> SysResult {
     let path = resolve(dirfd, path_ptr)?;
     let node = fs::lookup(&path, true)?;
-    if mode & 1 != 0 && !node.is_dir() && node.mode_bits() & 0o111 == 0 {
+    if [4, 2, 1].iter().any(|bit| mode & bit != 0 && !allowed(&node, *bit)) {
         return Err(EACCES);
     }
     Ok(0)
@@ -1227,7 +1277,11 @@ fn truncate_node(node: &Node, len: u64) -> SysResult {
 
 pub fn truncate_path(path_ptr: u64, len: u64) -> SysResult {
     let path = resolve(AT_FDCWD, path_ptr)?;
-    truncate_node(&*fs::lookup(&path, true)?, len)?;
+    let node = fs::lookup(&path, true)?;
+    if !allowed(&node, 2) {
+        return Err(EACCES);
+    }
+    truncate_node(&node, len)?;
     notify::path_changed(&path, notify::IN_MODIFY);
     Ok(0)
 }

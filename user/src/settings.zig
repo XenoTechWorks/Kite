@@ -1,12 +1,13 @@
 //! settings: System Settings. About this computer (the system, processor, memory, up time), the
 //! network (this computer's address, the gateway and DNS server it uses, as the kernel has them),
-//! the computer's name, the date and time, and which desktop starts: Lumen, or Vela, the backup.
+//! the computer's name, the date and time, your password, and (for root) who else has an account
+//! and whether the computer starts with the login screen.
 
 const std = @import("std");
 const rt = @import("lib/rt.zig");
 const gui = @import("lib/gui.zig");
 const net = @import("lib/net.zig");
-const desktop = @import("lib/desktop.zig");
+const lumenconf = @import("lib/lumenconf.zig");
 const sys = rt.sys;
 pub const _start = rt._start;
 comptime {
@@ -23,7 +24,15 @@ var dns_entry: *gui.Widget = undefined;
 var net_status: *gui.Widget = undefined;
 var name_entry: *gui.Widget = undefined;
 var name_status: *gui.Widget = undefined;
-var desk_label: *gui.Widget = undefined;
+var old_entry: *gui.Widget = undefined;
+var new_entry: *gui.Widget = undefined;
+var again_entry: *gui.Widget = undefined;
+var pass_status: *gui.Widget = undefined;
+var person_entry: *gui.Widget = undefined;
+var person_pass: *gui.Widget = undefined;
+var person_status: *gui.Widget = undefined;
+var start_toggle: *gui.Widget = undefined;
+var am_root = false;
 
 fn readFile(path: [*:0]const u8, buf: []u8) []const u8 {
     const fd: i32 = switch (sys.open(path, sys.O_RDONLY, 0)) {
@@ -118,20 +127,83 @@ fn applyName(_: *gui.App, _: ?*anyopaque) void {
     }
 }
 
-fn showDesktop() void {
-    var t: [96]u8 = undefined;
-    const d = desktop.chosen();
-    gui.setText(desk_label, std.fmt.bufPrint(&t, "Starts with {s}{s}.", .{ d.name(), if (d == .vela) " (the backup)" else "" }) catch "");
+/// Runs a program with `input` typed into it, and waits. Null when it worked, or else the last
+/// line it said (in `said`). The account commands do the work here: they're the ones that may.
+fn runWith(argv: [*:null]const ?[*:0]const u8, input: []const u8, said: []u8) ?[]const u8 {
+    var to: [2]i32 = undefined;
+    var from: [2]i32 = undefined;
+    if (sys.check(sys.syscall1(sys.nr.pipe, @intFromPtr(&to))) != .ok) return "Out of pipes.";
+    if (sys.check(sys.syscall1(sys.nr.pipe, @intFromPtr(&from))) != .ok) return "Out of pipes.";
+    const pid = sys.syscall0(sys.nr.fork);
+    if (pid == 0) {
+        _ = sys.syscall2(sys.nr.dup2, @intCast(to[0]), 0);
+        _ = sys.syscall2(sys.nr.dup2, @intCast(from[1]), 1);
+        _ = sys.syscall2(sys.nr.dup2, @intCast(from[1]), 2);
+        for (to ++ from) |fd| sys.close(fd);
+        _ = sys.syscall3(sys.nr.execve, @intFromPtr(argv[0].?), @intFromPtr(argv), @intFromPtr(rt.environ));
+        sys.exit(127);
+    }
+    sys.close(to[0]);
+    sys.close(from[1]);
+    rt.writeAll(to[1], input);
+    sys.close(to[1]);
+    var len: usize = 0;
+    while (len < said.len) switch (sys.read(from[0], said[len..])) {
+        .ok => |n| if (n == 0) break else {
+            len += n;
+        },
+        .err => break,
+    };
+    sys.close(from[0]);
+    var status: i32 = 0;
+    _ = sys.syscall4(sys.nr.wait4, pid, @intFromPtr(&status), 0, 0);
+    if (status == 0) return null;
+    const all = std.mem.trimEnd(u8, said[0..len], "\r\n ");
+    const last = all[if (std.mem.lastIndexOfScalar(u8, all, '\n')) |i| i + 1 else 0..];
+    // "passwd: wrong password": without the program's name.
+    return if (std.mem.indexOf(u8, last, ": ")) |i| last[i + 2 ..] else last;
 }
 
-fn useLumen(_: *gui.App, _: ?*anyopaque) void {
-    desktop.choose(.lumen);
-    showDesktop();
+fn changePassword(_: *gui.App, _: ?*anyopaque) void {
+    const new = gui.getText(new_entry);
+    if (!std.mem.eql(u8, new, gui.getText(again_entry))) return gui.setText(pass_status, "Those two aren't the same.");
+    var input: [1024]u8 = undefined;
+    defer std.crypto.secureZero(u8, &input);
+    // Root isn't asked for the current one; nor is someone who hasn't any, and passwd then takes
+    // the next two lines, so leave it out when it's empty.
+    const old = if (am_root) "" else gui.getText(old_entry);
+    const typed = std.fmt.bufPrint(&input, "{s}{s}{s}\n{s}\n", .{ old, if (old.len > 0) "\n" else "", new, new }) catch return;
+    var said: [512]u8 = undefined;
+    const argv = [_:null]?[*:0]const u8{ "/bin/passwd", null };
+    gui.setText(pass_status, runWith(&argv, typed, &said) orelse if (new.len == 0) "Removed: anyone can log in as you." else "Changed.");
+    for ([_]*gui.Widget{ old_entry, new_entry, again_entry }) |e| gui.setText(e, "");
 }
 
-fn useVela(_: *gui.App, _: ?*anyopaque) void {
-    desktop.choose(.vela);
-    showDesktop();
+fn addPerson(_: *gui.App, _: ?*anyopaque) void {
+    var name_buf: [64]u8 = undefined;
+    const name = std.fmt.bufPrintSentinel(&name_buf, "{s}", .{std.mem.trim(u8, gui.getText(person_entry), " ")}, 0) catch return;
+    if (name.len == 0) return gui.setText(person_status, "They need a name.");
+    var said: [512]u8 = undefined;
+    const add = [_:null]?[*:0]const u8{ "/bin/useradd", name.ptr, null };
+    if (runWith(&add, "", &said)) |why| return gui.setText(person_status, why);
+    const pass = gui.getText(person_pass);
+    if (pass.len > 0) {
+        var input: [600]u8 = undefined;
+        defer std.crypto.secureZero(u8, &input);
+        const typed = std.fmt.bufPrint(&input, "{s}\n{s}\n", .{ pass, pass }) catch return;
+        const set = [_:null]?[*:0]const u8{ "/bin/passwd", name.ptr, null };
+        if (runWith(&set, typed, &said)) |why| return gui.setText(person_status, why);
+    }
+    var t: [128]u8 = undefined;
+    gui.setText(person_status, std.fmt.bufPrint(&t, "{s} can log in now{s}.", .{ name, if (pass.len > 0) "" else " (no password)" }) catch "");
+    gui.setText(person_entry, "");
+    gui.setText(person_pass, "");
+}
+
+fn startChanged(_: *gui.App, _: ?*anyopaque) void {
+    lumenconf.load();
+    lumenconf.autostart = start_toggle.kind.toggle.on;
+    lumenconf.save();
 }
 
 fn row(app: *gui.App, label: []const u8, w: *gui.Widget) *gui.Widget {
@@ -151,7 +223,7 @@ pub fn main(_: rt.Args) u8 {
     // About.
     var uts: [6][65]u8 = undefined;
     _ = sys.syscall1(sys.nr.uname, @intFromPtr(&uts));
-    const system = app.label(std.fmt.bufPrint(&t, "{s} {s}", .{ std.mem.sliceTo(&uts[0], 0), std.mem.sliceTo(&uts[2], 0) }) catch "KernelProject2", .{ .size = 18 });
+    const system = app.label(std.fmt.bufPrint(&t, "{s} {s}", .{ std.mem.sliceTo(&uts[0], 0), std.mem.sliceTo(&uts[2], 0) }) catch "Kite", .{ .size = 18 });
     const cpuinfo = readFile("/proc/cpuinfo", &buf);
     var cpus: usize = 0;
     var lines = std.mem.splitScalar(u8, cpuinfo, '\n');
@@ -176,12 +248,22 @@ pub fn main(_: rt.Args) u8 {
     net_status = app.label("", .{ .dim = true });
 
     // Name.
-    name_entry = app.entry("kernelproject2");
+    name_entry = app.entry("kite");
     var hbuf: [80]u8 = undefined;
     gui.setText(name_entry, std.mem.trim(u8, readFile("/proc/sys/kernel/hostname", &hbuf), " \n"));
     name_status = app.label("", .{ .dim = true });
 
-    desk_label = app.label("", .{});
+    // Accounts.
+    am_root = sys.syscall0(102) == 0;
+    old_entry = app.secretEntry("");
+    new_entry = app.secretEntry("");
+    again_entry = app.secretEntry("");
+    pass_status = app.label("", .{ .dim = true });
+    person_entry = app.entry("a short name, like ada");
+    person_pass = app.secretEntry("");
+    person_status = app.label("", .{ .dim = true });
+    lumenconf.load();
+    start_toggle = app.toggle(lumenconf.autostart, .{ .f = startChanged });
 
     const about = app.vbox(.{ .spacing = 8, .expand = true }, &.{
         app.label("About this computer", .{ .size = 15, .dim = true }),
@@ -191,10 +273,9 @@ pub fn main(_: rt.Args) u8 {
         up_label,
         clock_label,
         app.separator(),
-        app.label("Desktop", .{ .size = 15, .dim = true }),
-        desk_label,
-        app.hbox(.{ .spacing = 8 }, &.{ app.button("Lumen", .{ .f = useLumen }), app.button("Vela (backup)", .{ .f = useVela }) }),
-        app.label("Takes effect the next time the computer starts.", .{ .dim = true }),
+        app.label("Computer name", .{ .size = 15, .dim = true }),
+        name_entry,
+        app.hbox(.{ .spacing = 8 }, &.{ name_status, app.spacer(), app.button("Rename", .{ .f = applyName }) }),
     });
     const network = app.vbox(.{ .spacing = 8, .expand = true }, &.{
         app.label("Network", .{ .size = 15, .dim = true }),
@@ -203,18 +284,34 @@ pub fn main(_: rt.Args) u8 {
         row(app, "Gateway", gw_entry),
         row(app, "DNS server", dns_entry),
         app.hbox(.{ .spacing = 8 }, &.{ net_status, app.spacer(), app.suggestedButton("Apply", .{ .f = applyNetwork }) }),
-        app.separator(),
-        app.label("Computer name", .{ .size = 15, .dim = true }),
-        name_entry,
-        app.hbox(.{ .spacing = 8 }, &.{ name_status, app.spacer(), app.button("Rename", .{ .f = applyName }) }),
     });
+    const password = app.vbox(.{ .spacing = 8, .expand = true }, &.{
+        app.label("Your password", .{ .size = 15, .dim = true }),
+        if (am_root) app.label("New password, twice (nothing: no password):", .{ .dim = true }) else row(app, "Current", old_entry),
+        row(app, "New", new_entry),
+        row(app, "Again", again_entry),
+        app.hbox(.{ .spacing = 8 }, &.{ pass_status, app.spacer(), app.suggestedButton("Change", .{ .f = changePassword }) }),
+    });
+    const others = if (am_root) app.vbox(.{ .spacing = 8, .expand = true }, &.{
+        app.separator(),
+        app.label("Add someone", .{ .size = 15, .dim = true }),
+        row(app, "Name", person_entry),
+        row(app, "Password", person_pass),
+        app.hbox(.{ .spacing = 8 }, &.{ person_status, app.spacer(), app.button("Add", .{ .f = addPerson }) }),
+        app.separator(),
+        app.hbox(.{ .spacing = 12 }, &.{ start_toggle, app.label("Start with the login screen", .{}) }),
+    }) else app.vbox(.{ .spacing = 8, .expand = true }, &.{
+        app.separator(),
+        app.label("Only root can change the network, the name,", .{ .dim = true }),
+        app.label("or who has an account.", .{ .dim = true }),
+    });
+    const accounts = app.vbox(.{ .spacing = 8, .expand = true }, &.{ password, others });
     const root = app.vbox(.{ .padding = 22, .spacing = 14 }, &.{
         app.label("Settings", .{ .size = 22 }),
-        app.hbox(.{ .spacing = 24 }, &.{ about, app.separator(), network }),
+        app.hbox(.{ .spacing = 24 }, &.{ about, app.separator(), network, app.separator(), accounts }),
     });
     showNetwork();
-    showDesktop();
     tick(app, null);
     app.every(1000, .{ .f = tick });
-    return app.run(root, 820, 0);
+    return app.run(root, 1120, 0);
 }
