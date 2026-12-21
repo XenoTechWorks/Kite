@@ -20,7 +20,7 @@ pub const Entry = struct {
     data: []const u8,
 };
 
-fn readOctal(field: []const u8) u64 {
+pub fn readOctal(field: []const u8) u64 {
     var v: u64 = 0;
     for (field) |c| {
         if (c < '0' or c > '7') break;

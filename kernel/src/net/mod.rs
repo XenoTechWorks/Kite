@@ -6,6 +6,7 @@
 //! Everything runs in the kernel with one lock: frames arrive on the timer interrupt, are dealt
 //! with there, and anything a program is waiting for is left in a socket's queue.
 
+pub mod netlink;
 pub mod socket;
 pub mod tcp;
 pub mod unix;

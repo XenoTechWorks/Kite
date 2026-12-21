@@ -4,6 +4,7 @@
 const std = @import("std");
 const rt = @import("lib/rt.zig");
 const gui = @import("lib/gui.zig");
+const tz = @import("lib/tz.zig");
 const sys = rt.sys;
 pub const _start = rt._start;
 comptime {
@@ -26,7 +27,9 @@ fn seconds(clock: usize) u64 {
 }
 
 fn update(_: *gui.App, _: ?*anyopaque) void {
-    const now = seconds(0); // CLOCK_REALTIME (UTC)
+    const utc = seconds(0); // CLOCK_REALTIME (UTC)
+    const zone = tz.at(@intCast(utc));
+    const now: u64 = @intCast(@max(@as(i64, @intCast(utc)) + zone.offset, 0)); // on the wall
     const days = now / 86400;
     const hour = now % 86400 / 3600;
     const minute = now % 3600 / 60;
@@ -39,7 +42,7 @@ fn update(_: *gui.App, _: ?*anyopaque) void {
         gui.setText(time_label, std.fmt.bufPrint(&buf, "{d}:{d:0>2}:{d:0>2} {s}", .{ h12, minute, second, if (hour < 12) "AM" else "PM" }) catch "");
     }
     const d = civil(days);
-    gui.setText(date_label, std.fmt.bufPrint(&buf, "{s}, {d} {s} {d} (UTC)", .{ weekdays[(days + 4) % 7], d.day, months[d.month - 1], d.year }) catch "");
+    gui.setText(date_label, std.fmt.bufPrint(&buf, "{s}, {d} {s} {d} ({s})", .{ weekdays[(days + 4) % 7], d.day, months[d.month - 1], d.year, zone.abbrev() }) catch "");
     const up = seconds(1); // CLOCK_MONOTONIC: since boot
     const text = if (up >= 3600)
         std.fmt.bufPrint(&buf, "Up for {d} h {d} min", .{ up / 3600, up / 60 % 60 })

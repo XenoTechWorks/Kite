@@ -38,6 +38,7 @@ CHECKS = [
     ("events-test", "events: 43/43 passed"),
     ("pty-test", "ptys: 15/15 passed"),
     ("jail-test", "jail: 5/5 passed"),
+    ("sandbox-test", "sandbox: 16/16 passed"),
     ("memfd-test", "memfd: 12/12 passed"),
     ("edges-test /tmp", "edges: 30/30 passed"),   # the in-memory file system
     ("edges-test /root", "edges: 30/30 passed"),  # ext2 on the disk

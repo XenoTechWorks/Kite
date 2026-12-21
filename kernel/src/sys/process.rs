@@ -212,14 +212,110 @@ fn may_signal(target: &proc::Process, sig: usize) -> bool {
 /// prctl: PR_SET_CHILD_SUBREAPER (the login screen adopts what a session leaves behind, so it
 /// can end it when the user logs out) and PR_GET_CHILD_SUBREAPER. The rest (PR_SET_NAME and so
 /// on) is accepted and ignored.
-pub fn prctl(option: u32, arg: u64) -> SysResult {
+pub fn prctl(option: u32, arg: u64, arg3: u64) -> SysResult {
+    const PR_SET_PDEATHSIG: u32 = 1;
+    const PR_GET_DUMPABLE: u32 = 3;
+    const PR_GET_KEEPCAPS: u32 = 7;
+    const PR_GET_SECCOMP: u32 = 21;
+    const PR_SET_SECCOMP: u32 = 22;
+    const PR_CAPBSET_READ: u32 = 23;
+    const PR_SET_NO_NEW_PRIVS: u32 = 38;
+    const PR_GET_NO_NEW_PRIVS: u32 = 39;
     let p = proc::current();
     match option {
         36 => proc::get(p.tgid).ok_or(ESRCH)?.subreaper = arg != 0,
         37 => user::write_struct(p.space(), arg, &(proc::get(p.tgid).is_some_and(|l| l.subreaper) as u32))?,
+        // (Signals on the parent's death aren't sent yet; saying yes lets sandboxes start.)
+        PR_SET_PDEATHSIG => {
+            if arg > 64 {
+                return Err(EINVAL);
+            }
+        }
+        PR_GET_DUMPABLE => return Ok(1),
+        PR_GET_KEEPCAPS => return Ok(0),
+        PR_SET_NO_NEW_PRIVS => {
+            if arg != 1 {
+                return Err(EINVAL);
+            }
+            p.sandbox.no_new_privs = true;
+        }
+        PR_GET_NO_NEW_PRIVS => return Ok(p.sandbox.no_new_privs as u64),
+        PR_GET_SECCOMP => return Ok(if p.sandbox.seccomp.is_some() { 2 } else { 0 }),
+        PR_SET_SECCOMP => {
+            const SECCOMP_MODE_FILTER: u64 = 2;
+            if arg != SECCOMP_MODE_FILTER {
+                return Err(EINVAL); // strict mode (1) isn't kept
+            }
+            return add_seccomp_filter(arg3);
+        }
+        // Each capability is in the bounding set for root, as on Linux at the start.
+        PR_CAPBSET_READ => return if arg <= 40 { Ok(1) } else { Err(EINVAL) },
         _ => {}
     }
     Ok(0)
+}
+
+/// unshare(2): this process takes on new namespaces (a mount table of its own, and so on: see
+/// `proc::Sandbox::unshare`). Sharing flags for what it already has alone are accepted.
+pub fn unshare(flags: u64) -> SysResult {
+    let p = proc::current();
+    let creds = p.creds;
+    p.sandbox.unshare(&creds, flags)?;
+    Ok(0)
+}
+
+/// Sets a seccomp filter (`struct sock_fprog` at `prog`): root may, and anyone once
+/// PR_SET_NO_NEW_PRIVS is on (so a filter can't fool a set-user-id program).
+fn add_seccomp_filter(prog: u64) -> SysResult {
+    let p = proc::current();
+    if !p.sandbox.no_new_privs && !p.creds.is_root() {
+        return Err(EACCES);
+    }
+    let [len, _, at]: [u64; 3] = {
+        let raw: [u8; 16] = user::read_struct(p.space(), prog)?;
+        [u16::from_le_bytes([raw[0], raw[1]]) as u64, 0, u64::from_le_bytes(raw[8..16].try_into().unwrap())]
+    };
+    let mut bytes = alloc::vec![0u8; len as usize * 8];
+    user::read(p.space(), at, &mut bytes)?;
+    let insns = bytes
+        .chunks_exact(8)
+        .map(|b| proc::seccomp::Insn { code: u16::from_le_bytes([b[0], b[1]]), jt: b[2], jf: b[3], k: u32::from_le_bytes([b[4], b[5], b[6], b[7]]) })
+        .collect();
+    let filters = proc::seccomp::Filters::add(insns, p.sandbox.seccomp.take())?;
+    // Every thread of the process gets it (as with SECCOMP_FILTER_FLAG_TSYNC; bubblewrap has one).
+    for t in proc::threads(p.tgid) {
+        t.sandbox.seccomp = Some(filters.clone());
+    }
+    Ok(0)
+}
+
+/// seccomp(2): SET_MODE_FILTER (as prctl's), GET_ACTION_AVAIL (which answers a filter may give).
+pub fn seccomp(op: u32, flags: u32, args: u64) -> SysResult {
+    const SET_MODE_STRICT: u32 = 0;
+    const SET_MODE_FILTER: u32 = 1;
+    const GET_ACTION_AVAIL: u32 = 2;
+    const GET_NOTIF_SIZES: u32 = 3;
+    const FLAG_TSYNC: u32 = 1;
+    const FLAG_LOG: u32 = 2;
+    const FLAG_SPEC_ALLOW: u32 = 4;
+    match op {
+        SET_MODE_FILTER => {
+            if flags & !(FLAG_TSYNC | FLAG_LOG | FLAG_SPEC_ALLOW) != 0 {
+                return Err(EINVAL);
+            }
+            add_seccomp_filter(args)
+        }
+        GET_ACTION_AVAIL => {
+            let action: u32 = user::read_struct(proc::current().space(), args)?;
+            use proc::seccomp::*;
+            match action {
+                RET_KILL_PROCESS | RET_KILL_THREAD | RET_TRAP | RET_ERRNO | RET_LOG | RET_ALLOW => Ok(0),
+                _ => Err(EOPNOTSUPP),
+            }
+        }
+        SET_MODE_STRICT | GET_NOTIF_SIZES => Err(EINVAL),
+        _ => Err(EINVAL),
+    }
 }
 
 /// tkill / tgkill: a signal for one thread.

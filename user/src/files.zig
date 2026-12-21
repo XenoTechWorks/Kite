@@ -15,6 +15,7 @@ const rt = @import("lib/rt.zig");
 const gui = @import("lib/gui.zig");
 const icon = @import("lib/gui/icon.zig");
 const file = @import("lib/file.zig");
+const tz = @import("lib/tz.zig");
 const sys = rt.sys;
 pub const _start = rt._start;
 comptime {
@@ -1037,7 +1038,7 @@ fn modeText(buf: []u8, mode: u32) []const u8 {
 
 fn dateText(buf: []u8, t: i64) []const u8 {
     if (t <= 0) return "";
-    const s: u64 = @intCast(t);
+    const s: u64 = @intCast(@max(tz.local(t), 0)); // on the wall
     const days = s / 86400;
     const z = days + 719468;
     const era = z / 146097;

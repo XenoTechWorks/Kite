@@ -1,0 +1,18 @@
+Without UPower running (Kite has no power daemon yet) up_client_new() returns NULL, and the power
+indicator crashed the whole panel using it. Now it stays hidden, as it does with no batteries.
+
+--- a/src/panel/applets/status/PowerIndicator.vala
++++ b/src/panel/applets/status/PowerIndicator.vala
+@@ -281,6 +281,11 @@
+ 		box.show_all();
+ 
+-		client = new Up.Client();
++		Up.Client? found = new Up.Client();
++		if (found == null) {
++			toggle_show();
++			return;
++		}
++		client = found;
+ 
+ 		Bus.watch_name(BusType.SYSTEM, POWER_PROFILES_DBUS_NAME, BusNameWatcherFlags.NONE, has_power_profiles, lost_power_profiles);
+ 

@@ -38,8 +38,8 @@ qemu-system-x86_64 -M q35 -m 2G -smp 4 -accel kvm -cpu max -cdrom kite.iso \
 
 (Without KVM, leave out `-accel kvm`. It still works, only slower.)
 
-At the login screen, press **Log In**: there's no password until you set one in Settings. Then have
-a look in the **Apps** menu at the top left. Started this way there's no disk, so nothing you save is
+The first screen asks whether to **Try Kite** or **Install Kite**. Press **Try Kite**, then have a
+look in the **Apps** menu at the top left. Started this way there's no disk, so nothing you save is
 kept. Building it yourself gives you one.
 
 **Building it yourself**, on Linux:

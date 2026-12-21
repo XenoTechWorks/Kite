@@ -47,7 +47,9 @@ fn presentNothing(_: gui.Rect) void {}
 var path_buf: [128]u8 = undefined;
 var program_buf: [256]u8 = undefined;
 var panel_buf: [256]u8 = undefined;
-var env_buf: [2][160]u8 = undefined;
+var env_buf: [3][160]u8 = undefined;
+var bus_buf: [160]u8 = undefined;
+var bus_flag_buf: [180]u8 = undefined;
 var envp: [128:null]?[*:0]const u8 = undefined;
 
 pub fn main(args: rt.Args) u8 {
@@ -116,6 +118,7 @@ pub fn main(args: rt.Args) u8 {
     applyTheme();
     server.damageAll();
     makeEnv(args, runtime_dir);
+    startBus(args, runtime_dir);
     // The panel tells Lumen what to do (next wallpaper, lock, log out, restart, shut down) through a pipe:
     // its file descriptor 3.
     const control = os.pipe();
@@ -348,20 +351,68 @@ fn shot(path: []const u8) void {
     }
 }
 
+/// What GTK 3 and GTK 4 apps need here, unless the environment already says otherwise: Wayland
+/// (not X11, which Kite doesn't have), drawing with the processor (there's no GPU driver), and no
+/// accessibility bus (it's reached over D-Bus, which Kite doesn't have yet).
+const gtk_defaults = [_][:0]const u8{ "GDK_BACKEND=wayland", "GSK_RENDERER=cairo", "NO_AT_BRIDGE=1", "GTK_A11Y=none" };
+
 /// The environment programs get: Lumen's own, pointing at Lumen's socket.
 fn makeEnv(args: rt.Args, runtime_dir: []const u8) void {
     var n: usize = 0;
     var i: usize = 0;
+    var have: [gtk_defaults.len]bool = @splat(false);
     while (args.envp[i]) |entry| : (i += 1) {
         const s = std.mem.span(entry);
         if (std.mem.startsWith(u8, s, "WAYLAND_DISPLAY=") or std.mem.startsWith(u8, s, "XDG_RUNTIME_DIR=") or std.mem.startsWith(u8, s, "KITE_SESSION=")) continue;
-        if (n + 3 >= envp.len) break;
+        if (n + 4 + gtk_defaults.len >= envp.len) break; // (room for startBus's too)
+        for (gtk_defaults, &have) |d, *h| {
+            if (std.mem.startsWith(u8, s, d[0 .. std.mem.indexOfScalar(u8, d, '=').? + 1])) h.* = true;
+        }
         envp[n] = entry;
+        n += 1;
+    }
+    for (gtk_defaults, have) |d, h| {
+        if (h) continue;
+        envp[n] = d.ptr;
         n += 1;
     }
     envp[n] = (std.fmt.bufPrintSentinel(&env_buf[0], "WAYLAND_DISPLAY=wayland-1", .{}, 0) catch return).ptr;
     envp[n + 1] = (std.fmt.bufPrintSentinel(&env_buf[1], "XDG_RUNTIME_DIR={s}", .{runtime_dir}, 0) catch return).ptr;
     envp[n + 2] = null;
+}
+
+/// D-Bus's session bus, when Software's "dbus" package is installed and nobody has started one:
+/// at $XDG_RUNTIME_DIR/bus, where programs look for it when DBUS_SESSION_BUS_ADDRESS isn't set
+/// (it is, for everything Lumen starts). It ends with the session, as everything Lumen starts does.
+fn startBus(args: rt.Args, runtime_dir: []const u8) void {
+    if (args.env("DBUS_SESSION_BUS_ADDRESS") != null) return;
+    var st: sys.Stat = undefined;
+    const daemon = "/usr/bin/dbus-daemon";
+    if (sys.stat(daemon, &st) != .ok) return;
+    const path = std.fmt.bufPrintSentinel(&bus_buf, "{s}/bus", .{runtime_dir}, 0) catch return;
+    os.unlink(path.ptr); // a session before this one's
+    const address = std.fmt.bufPrintSentinel(&env_buf[2], "DBUS_SESSION_BUS_ADDRESS=unix:path={s}", .{path}, 0) catch return;
+    const flag = std.fmt.bufPrintSentinel(&bus_flag_buf, "--address={s}", .{address["DBUS_SESSION_BUS_ADDRESS=".len..]}, 0) catch return;
+    const argv = [_:null]?[*:0]const u8{ daemon, "--session", "--nofork", "--nopidfile", flag.ptr };
+    os.spawn(&argv, &envp);
+    // Wait (up to 5 s, under emulation) for it to listen, so the first apps find it.
+    const start = os.nowMs();
+    while (os.nowMs() -% start < 5000) {
+        if (os.connectUnix(path)) |fd| {
+            sys.close(fd);
+            break;
+        }
+        const ts = [2]usize{ 0, 50_000_000 };
+        _ = sys.syscall2(sys.nr.nanosleep, @intFromPtr(&ts), 0);
+    } else {
+        rt.err.write("lumen: D-Bus's session bus didn't start\n");
+        return;
+    }
+    var n: usize = 0;
+    while (envp[n] != null) n += 1;
+    if (n + 1 >= envp.len) return;
+    envp[n] = address.ptr;
+    envp[n + 1] = null;
 }
 
 /// Starts the program named on Lumen's command line, inside it.

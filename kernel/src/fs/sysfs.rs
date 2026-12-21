@@ -23,4 +23,8 @@ pub fn init(dmi: &Dmi) {
     super::mkdir_p("/sys/class/power_supply");
     super::mkdir_p("/sys/class/drm");
     super::mkdir_p("/sys/class/block");
+    // Folders every Linux has (Flatpak binds each into its sandboxes), with nothing in them yet.
+    for path in ["/sys/block", "/sys/bus", "/sys/dev/block", "/sys/dev/char", "/sys/devices"] {
+        super::mkdir_p(path);
+    }
 }

@@ -3,7 +3,9 @@
 
     out/software/index            what there is: one paragraph per package ("Key: value" lines)
     out/software/NAME.tar.gz      a package: its files, as they go under /, plus .package/
-    out/software/icons/NAME.png   its picture, for the catalog
+    out/software/icons.tar        NAME.png for each: their pictures, for the catalog
+    out/software/sources.txt      the Ubuntu source packages all of it was built from, and where
+                                  they are (much of it is GPL: whoever gets it may have the source)
 
 Each package is made from Ubuntu 24.04's .debs, downloaded with `apt-get download` into
 ~/.cache/kite/software (nothing is installed on this machine). The libraries its programs
@@ -21,6 +23,7 @@ A package's .package/ holds:
 """
 
 import gzip
+import hashlib
 import io
 import os
 import re
@@ -116,6 +119,44 @@ def in_stage(rel):
 relied_on = set()
 
 
+# The Ubuntu source packages whose programs or libraries are in what's built: (name, version).
+sources = set()
+
+
+def note_source(fields):
+    """Takes a package's "Package", "Source" and "Version", as dpkg gives them, into `sources`."""
+    f = dict(line.split(": ", 1) for line in fields.splitlines() if ": " in line)
+    name, _, version = f.get("Source", f["Package"]).partition(" ")
+    # (The source's version is only named when it isn't the package's own.)
+    sources.add((name, version.strip("()") or f["Version"]))
+    return f["Package"]
+
+
+def credit(lib, tree):
+    """Notes where a library that goes into a package came from, and puts its copyright notice in."""
+    inside = os.path.relpath(lib, f"{cache}/unpacked")
+    if not inside.startswith(".."):
+        deb = inside.split("/")[0]
+        package = note_source(sh("dpkg-deb", "-f", f"{cache}/debs/{deb}.deb", "Package", "Source", "Version"))
+        top = f"{cache}/unpacked/{deb}"
+    else:
+        # One of this machine's. dpkg may know it by /lib or by /usr/lib: they're the same folder.
+        for path in (lib, "/usr" + lib, lib.removeprefix("/usr")):
+            found = subprocess.run(["dpkg-query", "-S", path], capture_output=True, text=True)
+            if found.returncode == 0:
+                break
+        else:
+            fail(f"no package here has {lib}: can't say where its source is")
+        package = note_source(sh("dpkg-query", "-W", "-f", "Package: ${Package}\nSource: ${source:Package} (${source:Version})\nVersion: ${Version}\n",
+                                 found.stdout.split(": ")[0].split(",")[0]))
+        top = ""
+    rel = f"usr/share/doc/{package}/copyright"
+    notice, dest = f"{top}/{rel}", os.path.join(tree, rel)
+    if os.path.isfile(notice) and not os.path.lexists(dest) and not in_stage(rel):
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copy(os.path.realpath(notice), dest)
+
+
 def has_library(name):
     if any(in_stage(f"{d}/{name}") for d in ("lib/x86_64-linux-gnu", "usr/lib/x86_64-linux-gnu", "lib64", "lib", "usr/lib")):
         relied_on.add(name)
@@ -139,9 +180,11 @@ def build(name, spec, sdl, built):
     debs = fetch(spec.get("debs", []))
     # A package made only of our own files (a launcher for something another package has) has no
     # .debs to take a version from, so it says its own.
-    version = sh("dpkg-deb", "-f", debs[0], "Version").strip() if debs else spec.get("version", "1.0")
+    # (A package built from source says its own, even when .debs come with it.)
+    version = spec.get("version") or (sh("dpkg-deb", "-f", debs[0], "Version").strip() if debs else "1.0")
     for deb in debs:
         src = unpacked(deb)
+        note_source(sh("dpkg-deb", "-f", deb, "Package", "Source", "Version"))
         shutil.copytree(src, tree, symlinks=True, dirs_exist_ok=True)
 
     # Just what's wanted: the files asked for (or everything but manuals and menus), and the
@@ -181,7 +224,11 @@ def build(name, spec, sdl, built):
     # Packages it depends on (built already) provide libraries for it too.
     dep_trees = [built[d][0] for d in spec.get("depends", [])]
 
-    # Its own build step, with build-only .debs (headers, compilers) unpacked for it.
+    # Its own build step, with build-only .debs (headers, compilers) unpacked for it, and the
+    # packages it builds with installed (build-in-container.sh installs them; elsewhere, you do).
+    missing = [d for d in spec.get("build_deps", []) if not installed_here(d)]
+    if missing:
+        fail(f"{name}: building it needs these installed: {' '.join(missing)}")
     if "script" in spec:
         tools = [unpacked(deb) for deb in fetch(spec.get("tools", []))]
         env = dict(os.environ, TREE=tree, SDL_BUILD=os.path.expanduser("~/.cache/kite/sdl2/build"),
@@ -220,6 +267,7 @@ def build(name, spec, sdl, built):
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
                 shutil.copy(os.path.realpath(lib), dest)
                 os.chmod(dest, 0o644)
+                credit(os.path.realpath(lib), tree)
     return tree, version
 
 
@@ -312,7 +360,7 @@ def write_package(name, tree, info, links, icon_path):
     data = gzip.compress(buf.getvalue(), compresslevel=9, mtime=0)
     with open(os.path.join(out, name + ".tar.gz"), "wb") as f:
         f.write(data)
-    return len(data)
+    return len(data), hashlib.sha256(data).hexdigest()
 
 
 def main():
@@ -323,7 +371,7 @@ def main():
     sdl = f"{cache}/sdl"
     sh("bash", os.path.join(root, "sdl2", "build.sh"), sdl)
     shutil.rmtree(out, ignore_errors=True)
-    os.makedirs(os.path.join(out, "icons"))
+    os.makedirs(out)
 
     built = {}
     for name, spec in catalog.items():
@@ -336,6 +384,7 @@ def main():
     files = {name: files_under(tree) for name, (tree, _) in built.items()}
 
     index = []
+    pictures = {}
     for name, spec in catalog.items():
         tree, version = built[name]
         links = links_for(name, files[name], built, base)
@@ -346,14 +395,23 @@ def main():
         if spec.get("depends"):
             fields.append(("Depends", ", ".join(spec["depends"])))
         pic = icon(spec, tree)
-        size = write_package(name, tree, paragraph(fields), links, pic)
-        shutil.copy(pic, os.path.join(out, "icons", name + ".png"))
-        index.append(paragraph(fields[:4] + [("Size", size)] + fields[4:]))
+        size, sha256 = write_package(name, tree, paragraph(fields), links, pic)
+        pictures[name] = pic
+        index.append(paragraph(fields[:4] + [("Size", size), ("SHA256", sha256)] + fields[4:]))
         print(f"    {name} {version}: {size // 1024} KiB download, {installed // 1024} KiB installed, {len(links)} links")
+    with tarfile.open(os.path.join(out, "icons.tar"), "w", format=tarfile.USTAR_FORMAT) as tar:
+        for name, pic in pictures.items():
+            ti = tarfile.TarInfo(name + ".png")
+            ti.size = os.path.getsize(pic)
+            with open(pic, "rb") as f:
+                tar.addfile(ti, f)
     with open(os.path.join(out, "index"), "w") as f:
         f.write("\n".join(index))
     with open(os.path.join(out, "system-libs"), "w") as f:
         f.write("".join(n + "\n" for n in sorted(relied_on)))
+    with open(os.path.join(out, "sources.txt"), "w") as f:
+        f.write("The packages here were made from these Ubuntu 24.04 source packages, by software/build.py.\n\n")
+        f.write("".join(f"{n} {v}\n    https://launchpad.net/ubuntu/+source/{n}/{v}\n" for n, v in sorted(sources)))
 
 
 main()

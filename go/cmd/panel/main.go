@@ -380,7 +380,7 @@ func (p *panel) leaveMenu() {
 
 // installed lists what Software put on the disk (user/src/lib/software.zig has the format).
 func installed() []app {
-	const store = "/root/.local/software"
+	const store = "/var/lib/software"
 	dirs, _ := os.ReadDir(store)
 	var out []app
 	for _, d := range dirs {

@@ -1,6 +1,6 @@
 // agents: installs AI coding agents that run in the terminal, as their makers ship them for
-// Linux, onto the disk (the store Software and pkg use: /root/.local/software/NAME, linked into
-// place again at every boot).
+// Linux, onto the disk (the store Software and pkg use: /var/lib/software/NAME, linked into
+// place).
 //
 //	agents list               what there is, and what's installed
 //	agents install NAME       download and install it (codex, opencode)
@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const store = "/root/.local/software"
+const store = "/var/lib/software"
 
 type agent struct {
 	name, about, version, url string

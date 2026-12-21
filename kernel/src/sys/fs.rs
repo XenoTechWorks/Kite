@@ -41,7 +41,7 @@ pub fn resolve_str(dirfd: i32, path: &str) -> Result<String, Errno> {
     if path.starts_with('/') {
         return Ok(fs::rooted(&root, path));
     }
-    let base = if dirfd == AT_FDCWD { p.files().cwd.clone() } else { p.files().fds.get(dirfd)?.path.clone() };
+    let base = if dirfd == AT_FDCWD { p.files().cwd.clone() } else { p.files().fds.get(dirfd)?.path() };
     // Relative to a directory inside the root, ".." stops at the root; from one outside it (the
     // current directory, if chroot didn't move it) the path is taken as it is, as on Linux.
     Ok(match fs::unrooted(&root, &base) {
@@ -76,7 +76,7 @@ fn read_file(file: &OpenFile, buf: &mut [u8], at: Option<u64>) -> SysResult {
                     *offset += n as u64;
                 }
                 if n > 0 {
-                    notify::path_changed(&file.path, notify::IN_ACCESS);
+                    notify::path_changed(&file.path(), notify::IN_ACCESS);
                 }
                 Ok(n as u64)
             }
@@ -98,7 +98,7 @@ fn read_file(file: &OpenFile, buf: &mut [u8], at: Option<u64>) -> SysResult {
                 }
                 Ok(n)
             }
-            Type::Device(Device::Zero) => {
+            Type::Device(Device::Zero | Device::Full) => {
                 buf.fill(0);
                 Ok(buf.len() as u64)
             }
@@ -209,7 +209,7 @@ fn write_file(file: &OpenFile, data: &[u8], at: Option<u64>) -> SysResult {
                     *offset = pos + n as u64;
                 }
                 drop(offset);
-                notify::path_changed(&file.path, notify::IN_MODIFY);
+                notify::path_changed(&file.path(), notify::IN_MODIFY);
                 Ok(n as u64)
             }
             Type::Dir => Err(EISDIR),
@@ -217,6 +217,7 @@ fn write_file(file: &OpenFile, data: &[u8], at: Option<u64>) -> SysResult {
             Type::Socket => Err(ENXIO),
             Type::Device(Device::Console | Device::Tty | Device::Ptmx | Device::Pts(_)) => Err(EBADF),
             Type::Device(Device::Dsp) => crate::audio::write(data, nonblocking(file)),
+            Type::Device(Device::Full) => Err(ENOSPC),
             Type::Device(Device::Clipboard) => {
                 // A write at the start replaces what was there; later writes add to it.
                 let mut clip = fs::CLIPBOARD.lock();
@@ -289,6 +290,86 @@ pub fn write(fd: i32, buf: u64, len: usize) -> SysResult {
     let file = p.files().fds.get(fd)?;
     let data = user::read_vec(p.space(), buf, len.min(1 << 24))?;
     write_file(&file, &data, None)
+}
+
+/// Copies up to `count` bytes from one open file to another inside the kernel, from `in_at` (and
+/// moving it on) or else the reading file's position, to `out_at` or the writing file's position.
+/// Stops early at end of file, or when the writing file takes less.
+fn copy_between(input: &OpenFile, in_at: &mut Option<u64>, output: &OpenFile, out_at: &mut Option<u64>, count: usize) -> SysResult {
+    let mut total = 0usize;
+    let mut chunk = vec![0u8; count.min(1 << 20)];
+    while total < count {
+        let want = (count - total).min(chunk.len());
+        let n = match read_file(input, &mut chunk[..want], *in_at) {
+            Ok(n) => n as usize,
+            Err(e) if total == 0 => return Err(e),
+            Err(_) => break,
+        };
+        if n == 0 {
+            break;
+        }
+        let w = match write_file(output, &chunk[..n], *out_at) {
+            Ok(w) => w as usize,
+            Err(e) if total == 0 => return Err(e),
+            Err(_) => break,
+        };
+        if let Some(at) = in_at {
+            *at += w as u64;
+        } else if w < n && seekable(input) {
+            // Took less than was read: put the reading position back to just after what was taken.
+            *input.offset.lock() -= (n - w) as u64;
+        }
+        if let Some(at) = out_at {
+            *at += w as u64;
+        }
+        total += w;
+        if w < n || n < want {
+            break;
+        }
+    }
+    Ok(total as u64)
+}
+
+/// Reads the offset a pointer points to (None for a null pointer).
+fn offset_at(ptr: u64) -> Result<Option<u64>, Errno> {
+    if ptr == 0 { Ok(None) } else { Ok(Some(user::read_struct::<u64>(proc::current().space(), ptr)?)) }
+}
+
+/// sendfile(2): from a file to anything that can be written to (a socket, a pipe, a file).
+pub fn sendfile(out_fd: i32, in_fd: i32, offset_ptr: u64, count: usize) -> SysResult {
+    let p = proc::current();
+    let (input, output) = (p.files().fds.get(in_fd)?, p.files().fds.get(out_fd)?);
+    if !seekable(&input) {
+        return Err(EINVAL);
+    }
+    let mut in_at = offset_at(offset_ptr)?;
+    let n = copy_between(&input, &mut in_at, &output, &mut None, count)?;
+    if let Some(at) = in_at {
+        user::write_struct(p.space(), offset_ptr, &at)?;
+    }
+    Ok(n)
+}
+
+/// copy_file_range(2): from one file to another (both ordinary files).
+pub fn copy_file_range(in_fd: i32, in_ptr: u64, out_fd: i32, out_ptr: u64, count: usize, flags: u32) -> SysResult {
+    if flags != 0 {
+        return Err(EINVAL);
+    }
+    let p = proc::current();
+    let (input, output) = (p.files().fds.get(in_fd)?, p.files().fds.get(out_fd)?);
+    let regular = |f: &OpenFile| matches!(&f.handle, Handle::Node(n) if n.kind_of() == Type::File);
+    if !regular(&input) || !regular(&output) {
+        return Err(EINVAL);
+    }
+    let (mut in_at, mut out_at) = (offset_at(in_ptr)?, offset_at(out_ptr)?);
+    let n = copy_between(&input, &mut in_at, &output, &mut out_at, count)?;
+    if let Some(at) = in_at {
+        user::write_struct(p.space(), in_ptr, &at)?;
+    }
+    if let Some(at) = out_at {
+        user::write_struct(p.space(), out_ptr, &at)?;
+    }
+    Ok(n)
 }
 
 /// Files and disks have positions to read and write at; pipes, sockets and terminals don't.
@@ -578,6 +659,7 @@ fn rdev(node: &Node) -> u64 {
         Type::Device(Device::Pts(n)) => makedev(136, n as u64),
         Type::Device(Device::Null) => makedev(1, 3),
         Type::Device(Device::Zero) => makedev(1, 5),
+        Type::Device(Device::Full) => makedev(1, 7),
         Type::Device(Device::Random) => makedev(1, 9),
         Type::Device(Device::Clipboard) => makedev(10, 240),
         Type::Device(Device::Dsp) => makedev(14, 3),
@@ -831,10 +913,11 @@ pub fn ioctl(fd: i32, request: u32, arg: u64) -> SysResult {
             }
             WINDOW_ACTIVATE => crate::console::window_activate(arg as u32).map(|_| 0).ok_or(ENOENT),
             WINDOW_MINIMIZE => crate::console::window_minimize(arg as u32).map(|_| 0).ok_or(ENOENT),
-            // The window color: three 0xRRGGBB values (header top, bottom, rim).
+            // The frames' colors, 0xRRGGBB: the frame of the windows behind and of the one in front,
+            // then their titles.
             WINDOW_THEME => {
-                let [top, bottom, rim]: [u32; 3] = user::read_struct(p.space(), arg)?;
-                crate::console::set_theme(top, bottom, rim);
+                let [behind, front, title_behind, title_front]: [u32; 4] = user::read_struct(p.space(), arg)?;
+                crate::console::set_theme([behind, front], [title_behind, title_front]);
                 Ok(0)
             }
             _ => Err(ENOTTY),
@@ -1095,7 +1178,8 @@ pub fn getcwd(buf: u64, size: usize) -> SysResult {
 
 /// chroot: from now on, "/" is this directory for the calling process and its children. Root only.
 pub fn chroot(path_ptr: u64) -> SysResult {
-    if !proc::current().creds.is_root() {
+    let p = proc::current();
+    if !p.sandbox.may_mount(&p.creds) {
         return Err(EPERM);
     }
     let path = resolve(AT_FDCWD, path_ptr)?;
@@ -1103,6 +1187,72 @@ pub fn chroot(path_ptr: u64) -> SysResult {
         return Err(ENOTDIR);
     }
     proc::current().files().root = path;
+    Ok(0)
+}
+
+/// mount(2): an ext2 partition or disk, or an empty tmpfs, on a folder; in a sandbox also bind
+/// mounts (MS_BIND, MS_REC), /proc, devpts and sysfs. Root may, and a sandbox with a user namespace
+/// in its own mount table. Changing how mounts are shared (MS_PRIVATE and the like) and remounting
+/// with other flags (read-only, nosuid...) are accepted, but not kept: a read-only bind mount can
+/// still be written to.
+pub fn mount(source_ptr: u64, target_ptr: u64, fstype_ptr: u64, flags: u64) -> SysResult {
+    const MS_REMOUNT: u64 = 32;
+    const MS_BIND: u64 = 4096;
+    const MS_MOVE: u64 = 8192;
+    const MS_REC: u64 = 16384;
+    const MS_PROPAGATION: u64 = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20); // unbindable, private, slave, shared
+    // The old "magic" in the top half (MS_MGC_VAL) means nothing any more, as on Linux.
+    let flags = if flags & 0xffff_0000 == 0xc0ed_0000 { flags & 0xffff } else { flags };
+    let p = proc::current();
+    if !p.sandbox.may_mount(&p.creds) {
+        return Err(EPERM);
+    }
+    let target = resolve(AT_FDCWD, target_ptr)?;
+    if flags & MS_PROPAGATION != 0 || flags & MS_REMOUNT != 0 {
+        fs::lookup(&target, true)?;
+        return Ok(0);
+    }
+    if flags & MS_MOVE != 0 {
+        return Err(EINVAL);
+    }
+    if flags & MS_BIND != 0 {
+        if !fs::in_mount_namespace() {
+            return Err(EPERM); // bind mounts are for sandboxes, which have tables of their own
+        }
+        let source = resolve(AT_FDCWD, source_ptr)?;
+        fs::bind(&source, &target, flags & MS_REC != 0)?;
+        return Ok(0);
+    }
+    let source = if source_ptr == 0 { String::from("none") } else { user::read_cstr(p.space(), source_ptr, 4096)? };
+    let fstype = user::read_cstr(p.space(), fstype_ptr, 64)?;
+    if !p.creds.is_root() && !matches!(fstype.as_str(), "tmpfs" | "proc" | "devpts" | "sysfs" | "mqueue") {
+        return Err(EPERM); // disks are root's
+    }
+    fs::mount(&source, &target, &fstype)?;
+    Ok(0)
+}
+
+/// umount2(2): MNT_DETACH takes what's mounted inside it away too (in a sandbox); MNT_FORCE and
+/// UMOUNT_NOFOLLOW change nothing here.
+pub fn umount(target_ptr: u64, flags: u32) -> SysResult {
+    const MNT_DETACH: u32 = 2;
+    let p = proc::current();
+    if !p.sandbox.may_mount(&p.creds) {
+        return Err(EPERM);
+    }
+    fs::unmount_with(&resolve(AT_FDCWD, target_ptr)?, flags & MNT_DETACH != 0)?;
+    Ok(0)
+}
+
+/// pivot_root(2): in a sandbox, a new `/` (see `fs::pivot_root`).
+pub fn pivot_root(new_ptr: u64, old_ptr: u64) -> SysResult {
+    let p = proc::current();
+    if !p.sandbox.may_mount(&p.creds) {
+        return Err(EPERM);
+    }
+    let new_root = resolve(AT_FDCWD, new_ptr)?;
+    let put_old = resolve(AT_FDCWD, old_ptr)?;
+    fs::pivot_root(&new_root, &put_old)?;
     Ok(0)
 }
 
@@ -1124,7 +1274,7 @@ pub fn fchdir(fd: i32) -> SysResult {
     let file = p.files().fds.get(fd)?;
     match &file.handle {
         Handle::Node(n) if n.is_dir() => {
-            p.files().cwd = file.path.clone();
+            p.files().cwd = file.path();
             Ok(0)
         }
         _ => Err(ENOTDIR),
@@ -1218,7 +1368,7 @@ pub fn chmod(n: u64, a: [u64; 6]) -> SysResult {
         91 => {
             let file = proc::current().files().fds.get(a[0] as i32)?;
             match &file.handle {
-                Handle::Node(_) => (file.path.clone(), a[1]),
+                Handle::Node(_) => (file.path(), a[1]),
                 _ => return Ok(0),
             }
         }
@@ -1305,7 +1455,7 @@ pub fn ftruncate(fd: i32, len: u64) -> SysResult {
         Handle::Node(n) => truncate_node(n, len)?,
         _ => return Err(EINVAL),
     };
-    notify::path_changed(&file.path, notify::IN_MODIFY);
+    notify::path_changed(&file.path(), notify::IN_MODIFY);
     Ok(0)
 }
 
@@ -1373,7 +1523,7 @@ pub fn eventfd(initial: u64, flags: u32) -> SysResult {
         handle: Handle::EventFd(eventfd::new(initial as u32 as u64, flags & EFD_SEMAPHORE != 0)),
         offset: spin::Mutex::new(0),
         flags: spin::Mutex::new(O_RDWR | flags & O_NONBLOCK),
-        path: String::from("anon_inode:[eventfd]"),
+        path: spin::Mutex::new(String::from("anon_inode:[eventfd]")),
     });
     Ok(proc::current().files().fds.insert(file, flags & O_CLOEXEC != 0, 0)? as u64)
 }

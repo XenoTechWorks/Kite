@@ -15,6 +15,7 @@ pub mod elf;
 pub mod fd;
 pub mod futex;
 pub mod ptrace;
+pub mod seccomp;
 pub mod signal;
 pub mod timer;
 
@@ -119,6 +120,66 @@ pub struct Memory {
     pub mmap_next: u64,
 }
 
+/// What a sandbox changes about a process's world (namespaces, as Linux calls them, as far as Kite
+/// has them, and seccomp). Children inherit it; exec keeps it.
+#[derive(Clone, Default)]
+pub struct Sandbox {
+    /// Its own mount table (unshare(CLONE_NEWNS)), shared with the processes that inherited it;
+    /// None: the system's.
+    pub mounts: Option<Arc<crate::fs::MountTable>>,
+    /// It made a user namespace (CLONE_NEWUSER): it may mount, pivot_root and chroot, but only in a
+    /// mount table of its own. Its ids stay what they were (bubblewrap maps each to itself).
+    pub userns: bool,
+    /// PR_SET_NO_NEW_PRIVS: exec never gives it more (set-user-id programs run as it). Needed
+    /// before a seccomp filter can be set by anyone but root.
+    pub no_new_privs: bool,
+    /// Its seccomp filters, newest first; every system call is checked against them all.
+    pub seccomp: Option<Arc<seccomp::Filters>>,
+}
+
+/// The CLONE_NEW* flags (for clone and unshare).
+pub const CLONE_NEWNS: u64 = 0x0002_0000;
+pub const CLONE_NEWCGROUP: u64 = 0x0200_0000;
+pub const CLONE_NEWUTS: u64 = 0x0400_0000;
+pub const CLONE_NEWIPC: u64 = 0x0800_0000;
+pub const CLONE_NEWUSER: u64 = 0x1000_0000;
+pub const CLONE_NEWPID: u64 = 0x2000_0000;
+pub const CLONE_NEWNET: u64 = 0x4000_0000;
+
+impl Sandbox {
+    /// Takes on the namespaces in `flags`. A user namespace may be made by anyone; the others need
+    /// root, or a user namespace (made now or before). PID, network, IPC, UTS and cgroup namespaces
+    /// are accepted, but nothing is kept apart yet: the sandbox sees the system's processes,
+    /// network, host name and shared memory.
+    pub fn unshare(&mut self, creds: &Credentials, flags: u64) -> Result<(), Errno> {
+        let namespaces = CLONE_NEWNS | CLONE_NEWCGROUP | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET;
+        if flags & namespaces & !CLONE_NEWUSER != 0 && !creds.is_root() && !self.userns && flags & CLONE_NEWUSER == 0 {
+            return Err(EPERM);
+        }
+        if flags & CLONE_NEWUSER != 0 {
+            self.userns = true;
+        }
+        if flags & CLONE_NEWNS != 0 {
+            self.mounts = Some(match &self.mounts {
+                Some(t) => t.copy(),
+                None => crate::fs::system_mounts().copy(),
+            });
+        }
+        Ok(())
+    }
+
+    /// May it mount, pivot_root or chroot? Root may (in the system's table too); a sandbox with a
+    /// user namespace may in its own table.
+    pub fn may_mount(&self, creds: &Credentials) -> bool {
+        creds.is_root() || (self.userns && self.mounts.is_some())
+    }
+}
+
+/// The running process's own mount table, if it has one.
+pub fn current_mount_table() -> Option<Arc<crate::fs::MountTable>> {
+    running().and_then(get).and_then(|p| p.sandbox.mounts.clone())
+}
+
 pub struct Files {
     pub fds: FdTable,
     pub cwd: String,
@@ -219,6 +280,8 @@ pub struct Process {
     /// The thread's alternate signal stack (sigaltstack): where handlers with SA_ONSTACK run.
     /// Base and size, when set. Go gives each thread one.
     pub altstack: Option<(u64, u64)>,
+    /// What a sandbox (bubblewrap, so Flatpak) changed about its world: inherited by children.
+    pub sandbox: Sandbox,
     fpu: Box<FpuState>,
     kstack: Box<[u8]>,
     ctx_rsp: u64,
@@ -412,6 +475,7 @@ fn new_task(pid: u32, mem: Arc<Shared<Memory>>, files: Arc<Shared<Files>>, handl
         utime: 0,
         stime: 0,
         altstack: None,
+        sandbox: Sandbox::default(),
         fpu: Box::new(unsafe { (*(&raw const INITIAL_FPU)).clone() }),
         kstack: new_kernel_stack(),
         ctx_rsp: 0,
@@ -727,6 +791,8 @@ pub fn fork(frame: &TrapFrame, flags: u64, new_sp: u64, parent_tid: u64, child_t
     let mut child = new_task(pid, mem, files, handlers);
     let thread = flags & CLONE_THREAD != 0;
     child.creds = parent.creds;
+    child.sandbox = parent.sandbox.clone();
+    child.sandbox.unshare(&parent.creds, flags)?;
     child.tgid = if thread { parent.tgid } else { pid };
     child.ppid = if thread || flags & CLONE_PARENT != 0 { parent.ppid } else { parent.tgid };
     child.pgid = parent.pgid;

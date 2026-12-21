@@ -21,6 +21,7 @@ const AF_INET: u32 = 2;
 const SOCK_STREAM: u32 = 1;
 const SOCK_DGRAM: u32 = 2;
 const SOCK_RAW: u32 = 3;
+const SOCK_SEQPACKET: u32 = 5;
 const SOCK_NONBLOCK: u32 = 0o4000;
 const SOCK_CLOEXEC: u32 = 0o2000000;
 const IPPROTO_TCP: u32 = 6;
@@ -44,6 +45,10 @@ const SO_ERROR: u32 = 4;
 const SO_SNDBUF: u32 = 7;
 const SO_RCVBUF: u32 = 8;
 const SO_PEERCRED: u32 = 17;
+/// The peer's security label and its supplementary groups: we have neither to give, so say so (as
+/// Linux does without an LSM), rather than a zero D-Bus would take for one.
+const SO_PEERSEC: u32 = 31;
+const SO_PEERGROUPS: u32 = 59;
 const IPPROTO_IP: u32 = 0;
 const IP_OPTIONS: u32 = 4;
 
@@ -199,7 +204,7 @@ fn new_fd(handle: Handle, flags: u32) -> SysResult {
         handle,
         offset: spin::Mutex::new(0),
         flags: spin::Mutex::new(2 | if flags & SOCK_NONBLOCK != 0 { super::fs::O_NONBLOCK } else { 0 }),
-        path: String::from("socket:"),
+        path: spin::Mutex::new(String::from("socket:")),
     });
     Ok(proc::current().files().fds.insert(open, flags & SOCK_CLOEXEC != 0, 0)? as u64)
 }
@@ -214,6 +219,14 @@ pub fn socket(family: u32, kind: u32, protocol: u32) -> SysResult {
             _ => return Err(EPROTONOSUPPORT),
         };
         return new_fd(handle, flags);
+    }
+    const AF_NETLINK: u32 = 16;
+    const NETLINK_ROUTE: u32 = 0;
+    if family == AF_NETLINK {
+        return match kind & 0xf {
+            SOCK_DGRAM | SOCK_RAW if protocol == NETLINK_ROUTE => new_fd(Handle::UnixDatagram(unix::Datagram::netlink()), flags),
+            _ => Err(EPROTONOSUPPORT),
+        };
     }
     if family != AF_INET {
         return Err(EAFNOSUPPORT);
@@ -255,7 +268,9 @@ pub fn socketpair(family: u32, kind: u32, protocol: u32, fds_at: u64) -> SysResu
             let (a, b) = unix::Stream::pair();
             (Handle::UnixStream(a), Handle::UnixStream(b))
         }
-        SOCK_DGRAM => {
+        // A sequenced-packet pair is a connected datagram pair here: messages keep their bounds,
+        // nothing is lost, and the other end closing is end-of-file.
+        SOCK_DGRAM | SOCK_SEQPACKET => {
             let (a, b) = unix::Datagram::pair();
             (Handle::UnixDatagram(a), Handle::UnixDatagram(b))
         }
@@ -286,6 +301,7 @@ pub fn bind(fd: i32, at: u64, len: u64) -> SysResult {
             }
             unix::bind_stream(&s, new_name(read_unix_addr(at, len)?)?)?;
         }
+        Sock::UnixDatagram(d) if d.netlink => {} // its address is its process's id: nothing to keep
         Sock::UnixDatagram(d) => {
             if unix::datagram_name(&d).is_some() {
                 return Err(EINVAL);
@@ -431,6 +447,7 @@ fn send_on(file: &OpenFile, sock: &Sock, data: &[u8], to: u64, to_len: u64, file
             Err(EPIPE) => broken_pipe(0, flags),
             result => Ok(result? as u64),
         },
+        Sock::UnixDatagram(d) if d.netlink => Ok(crate::net::netlink::request(d, data)? as u64),
         Sock::UnixDatagram(d) => {
             let target = if to != 0 { Some(existing_name(read_unix_addr(to, to_len)?)?) } else { None };
             Ok(unix::send(d, target.as_ref(), data, files, nonblocking(file, flags))? as u64)
@@ -755,6 +772,7 @@ pub fn getsockopt(fd: i32, level: u32, name: u32, out: u64, len_at: u64) -> SysR
             };
             [cred.pid, cred.uid, cred.gid].iter().flat_map(|v| v.to_le_bytes()).collect()
         }
+        (SOL_SOCKET, SO_PEERSEC | SO_PEERGROUPS) => return Err(ENOPROTOOPT),
         // No IP options come with our packets (sshd refuses connections that have any).
         (IPPROTO_IP, IP_OPTIONS) => Vec::new(),
         _ => int(0),
@@ -789,6 +807,7 @@ const FIONREAD: u32 = 0x541B;
 
 /// ioctl on a socket: our own two for ifconfig, and FIONREAD (how much is waiting).
 pub fn net_ioctl(handle: &Handle, request: u32, arg: u64) -> SysResult {
+    const SIOCGIFINDEX: u32 = 0x8933;
     let p = proc::current();
     match request {
         NET_GET => {
@@ -803,6 +822,19 @@ pub fn net_ioctl(handle: &Handle, request: u32, arg: u64) -> SysResult {
             }
             let want: NetConfig = user::read_struct(p.space(), arg)?;
             crate::net::configure(want.ip, want.netmask, want.gateway, want.dns);
+            Ok(0)
+        }
+        // if_nametoindex(): the loopback device is 1 (and the network card 2, once it's up).
+        SIOCGIFINDEX => {
+            let mut req = [0u8; 16];
+            user::read(p.space(), arg, &mut req)?;
+            let name = &req[..req.iter().position(|&b| b == 0).unwrap_or(16)];
+            let index: u32 = match name {
+                b"lo" => crate::net::netlink::LOOPBACK_INDEX,
+                b"eth0" if crate::net::up() => 2,
+                _ => return Err(ENODEV),
+            };
+            user::write(p.space(), arg + 16, &index.to_le_bytes())?;
             Ok(0)
         }
         FIONREAD => {

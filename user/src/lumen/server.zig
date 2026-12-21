@@ -36,24 +36,11 @@ const grip = 5;
 
 const background_top = 0x24324f;
 const background_bottom = 0x0e1220;
-var frame_active: u32 = 0x2a2e37;
-var frame_inactive: u32 = 0x3b404b;
-var title_active: u32 = 0xeef1f6;
-var title_inactive: u32 = 0x9aa3b2;
+var frame_colors = gui.FrameColors.of(false, 0x4d6488);
 
 /// The title bars' colors: dark or light, the window in front tinted with the accent color.
 pub fn setTheme(light: bool, accent: u32) void {
-    if (light) {
-        frame_active = gui.mix(0xf2f3f5, accent, 30);
-        frame_inactive = 0xe1e3e8;
-        title_active = 0x1d2129;
-        title_inactive = 0x7a818c;
-    } else {
-        frame_active = gui.mix(0x2a2e37, accent, 60);
-        frame_inactive = 0x3b404b;
-        title_active = 0xeef1f6;
-        title_inactive = 0x9aa3b2;
-    }
+    frame_colors = gui.FrameColors.of(light, accent);
     damageAll();
 }
 
@@ -1942,7 +1929,7 @@ fn drawFrame(x: *Xdg) void {
     const o = partOrigin(x);
     const p = x.part();
     const active = x.activated;
-    const color: u32 = if (active) frame_active else frame_inactive;
+    const color: u32 = if (active) frame_colors.active else frame_colors.inactive;
     const frame = Rect{ .x = o[0] - border, .y = o[1] - title_h, .w = p.w + 2 * border, .h = p.h + title_h + border };
     canvas.roundRect(frame, 8, color);
     // Square corners at the bottom, where the window's own content meets the frame.
@@ -1953,7 +1940,7 @@ fn drawFrame(x: *Xdg) void {
         const t = fitText(f, &buf, x.titleText(), 13, room);
         const tw = gui.measure(f, 13, t);
         const tx = @as(f32, @floatFromInt(o[0])) + (@as(f32, @floatFromInt(p.w)) - tw) / 2;
-        _ = canvas.text(f, 13, tx, o[1] - 10, t, if (active) title_active else title_inactive);
+        _ = canvas.text(f, 13, tx, o[1] - 10, t, if (active) frame_colors.title_active else frame_colors.title_inactive);
     }
     const close = closeButton(x);
     const cx: f32 = @floatFromInt(close.x + @divTrunc(close.w, 2));

@@ -403,6 +403,8 @@ pub struct Datagram {
     /// Where send() without an address goes. Once set, the peer going away is end-of-file.
     peer: Mutex<Option<(Weak<Datagram>, Option<Name>)>>,
     owner: Cred,
+    /// A netlink socket (net/netlink.rs): the kernel answers what's sent, into its own queue.
+    pub netlink: bool,
 }
 
 pub struct Message {
@@ -423,7 +425,18 @@ impl Drop for Datagram {
 
 impl Datagram {
     pub fn new() -> Arc<Datagram> {
-        Arc::new(Datagram { queue: Mutex::new(VecDeque::new()), name: Mutex::new(None), peer: Mutex::new(None), owner: caller() })
+        Arc::new(Datagram { queue: Mutex::new(VecDeque::new()), name: Mutex::new(None), peer: Mutex::new(None), owner: caller(), netlink: false })
+    }
+
+    /// A NETLINK_ROUTE socket (see net/netlink.rs).
+    pub fn netlink() -> Arc<Datagram> {
+        Arc::new(Datagram { queue: Mutex::new(VecDeque::new()), name: Mutex::new(None), peer: Mutex::new(None), owner: caller(), netlink: true })
+    }
+
+    /// Puts a message from the kernel in this socket's queue (a netlink answer).
+    pub fn answer(&self, data: Vec<u8>) {
+        self.queue.lock().push_back(Message { data, from: None, files: Vec::new() });
+        crate::proc::wake_all();
     }
 
     pub fn pair() -> (Arc<Datagram>, Arc<Datagram>) {

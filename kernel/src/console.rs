@@ -39,48 +39,36 @@ const WINDOW_BG: u8 = 16;
 const DEFAULT_WINDOW: (usize, usize) = (40, 10);
 
 // Window frames, in pixels.
-const HEADER: i32 = 34;
-const RADIUS: i32 = 10;
+const HEADER: i32 = 30;
+const RADIUS: i32 = 8;
 const SHADOW: i32 = 14;
 const SHADOW_DROP: i32 = 3;
 const SHADOW_ALPHA: i32 = 100;
 const PAD: i32 = 6; // around a text window's cells
-/// The header's buttons (minimize, maximize, close) sit side by side at its right end, after
-/// Windows Vista's: close is wider, and red on the window in front.
-const BUTTON_H: i32 = 20;
-const CLOSE_W: i32 = 44;
-const SMALL_W: i32 = 28;
-const BUTTONS_RIGHT: i32 = 8; // from the frame's right edge
-const BUTTON_GAP: i32 = 2;
+/// The header's buttons (minimize, maximize, close) are round and sit at its right end, as Lumen's
+/// do: each has this much room for the pointer, with the circle in its middle.
+const BUTTON: (i32, i32) = (26, 24);
+const BUTTON_STEP: i32 = 30;
+const BUTTON_RADIUS: i32 = 8;
 /// How far outside a window's edges the pointer can grab them to resize.
 const GRIP: i32 = 6;
 const MIN_SIZE: (i32, i32) = (120, 60);
 
-// Frames after Windows Vista's Aero, a darker modern take: a glassy header (a gradient with a
-// shine over its top half), a light rim inside a dark edge, titles with a soft shadow.
-// [unfocused, focused]; the focused ones are the window color a desktop can set (set_theme).
-const HEADER_TOP: [u32; 2] = [0x41464f, 0x4d6488];
-const HEADER_BOTTOM: [u32; 2] = [0x2c3037, 0x253247];
-const RIM: [u32; 2] = [0x5d636e, 0x8ea7cf];
-static THEME_TOP: AtomicU32 = AtomicU32::new(HEADER_TOP[1]);
-static THEME_BOTTOM: AtomicU32 = AtomicU32::new(HEADER_BOTTOM[1]);
-static THEME_RIM: AtomicU32 = AtomicU32::new(RIM[1]);
+// Frames look like Lumen's (user/src/lumen/server.zig, drawFrame): a flat title bar in one color,
+// the title in its middle, rounded corners at the top. [unfocused, focused]
+static FRAME: [AtomicU32; 2] = [AtomicU32::new(0x3b404b), AtomicU32::new(0x455775)];
+static TITLE: [AtomicU32; 2] = [AtomicU32::new(0x9aa3b2), AtomicU32::new(0xeef1f6)];
+const BUTTON_COLOR: [u32; 2] = [0x4a4f5a, 0x4b5262];
+const CLOSE_COLOR: [u32; 2] = [0x5a606c, 0xe5534b];
+const MARK: u32 = 0xe6e9ef;
 
-/// The frame colors (header top, bottom, rim) for the window that has the keyboard, or the others.
-fn frame_colors(focused: usize) -> (u32, u32, u32) {
-    if focused == 0 {
-        return (HEADER_TOP[0], HEADER_BOTTOM[0], RIM[0]);
+/// The frames' colors, each for the windows behind and the one in front: the login screen gives
+/// those chosen in Desktop Settings. Every frame is drawn again.
+pub fn set_theme(frame: [u32; 2], title: [u32; 2]) {
+    for i in 0..2 {
+        FRAME[i].store(frame[i] & 0xff_ffff, Ordering::Relaxed);
+        TITLE[i].store(title[i] & 0xff_ffff, Ordering::Relaxed);
     }
-    let get = |a: &AtomicU32| a.load(Ordering::Relaxed);
-    (get(&THEME_TOP), get(&THEME_BOTTOM), get(&THEME_RIM))
-}
-
-/// The window color (Personalize): the header of the window in front, from `top` to `bottom`,
-/// with a `rim` of light inside its edge. Every frame is drawn again.
-pub fn set_theme(top: u32, bottom: u32, rim: u32) {
-    THEME_TOP.store(top & 0xff_ffff, Ordering::Relaxed);
-    THEME_BOTTOM.store(bottom & 0xff_ffff, Ordering::Relaxed);
-    THEME_RIM.store(rim & 0xff_ffff, Ordering::Relaxed);
     if let Some(screen) = CONSOLE.lock().as_mut() {
         for i in 0..screen.views.len() {
             if screen.views[i].framed() {
@@ -89,8 +77,6 @@ pub fn set_theme(top: u32, bottom: u32, rim: u32) {
         }
     }
 }
-const EDGE: u32 = 0x07090d;
-const TITLE_COLOR: [u32; 2] = [0xb4bbc6, 0xffffff];
 
 /// Events a graphical window's program reads, 16 bytes each: kind, x, y, data (all 32-bit).
 pub mod event {
@@ -284,14 +270,12 @@ impl View {
     }
     /// Where a header button is, in frame coordinates.
     fn button_rect(&self, button: Button) -> Rect {
-        let close_x = self.fw() - BUTTONS_RIGHT - CLOSE_W;
-        let x = match button {
-            Button::Close => close_x,
-            Button::Maximize => close_x - BUTTON_GAP - SMALL_W,
-            Button::Minimize => close_x - 2 * (BUTTON_GAP + SMALL_W),
+        let from_right = match button {
+            Button::Close => 0,
+            Button::Maximize => 1,
+            Button::Minimize => 2,
         };
-        let w = if button == Button::Close { CLOSE_W } else { SMALL_W };
-        Rect { x, y: (HEADER - BUTTON_H) / 2, w, h: BUTTON_H }
+        Rect { x: self.fw() - 31 - from_right * BUTTON_STEP, y: 3, w: BUTTON.0, h: BUTTON.1 }
     }
 }
 
@@ -543,7 +527,7 @@ pub fn open_window() -> Option<Arc<Window>> {
     // Each new window a little below and right of the last, so they don't hide each other.
     let work = screen.work_area();
     view.x = (screen.width as i32 - (cw + 2)) / 2 + 32 * (n % 8);
-    view.y = work.y + 64 + 32 * (n % 8);
+    view.y = work.y + 68 + 32 * (n % 8);
     let i = screen.insert(view);
     screen.resize_view(i, cw, ch);
     Some(window)
@@ -1326,6 +1310,7 @@ impl Screen {
     /// and its contents.
     fn render_frame(&mut self, i: usize) {
         let focused = (self.focus == Some(self.views[i].window.id)) as usize;
+        let frame = FRAME[focused].load(Ordering::Relaxed);
         let view = &mut self.views[i];
         let (iw, ih, fw, fh, s, r) = (view.iw(), view.ih(), view.fw(), view.fh(), view.shadow(), view.corner());
         for iy in 0..ih {
@@ -1334,10 +1319,10 @@ impl Screen {
                 let mut pixel = if s > 0 { shadow_at(fx, fy, fw, fh, r) } else { 0 };
                 // The window itself, smoothed at its edges (a frameless one is all contents).
                 if view.framed() {
-                    let d = rounded_distance(fx, fy, fw, fh, r);
+                    let d = frame_distance(fx, fy, fw, fh);
                     let cover = (8 - d).clamp(0, 16) as u32;
                     if cover > 0 {
-                        pixel = over(premultiply(frame_color(fy, d, focused), cover * 255 / 16), pixel);
+                        pixel = over(premultiply(frame, cover * 255 / 16), pixel);
                     }
                 }
                 view.image[(iy * iw + ix) as usize] = pixel;
@@ -1424,12 +1409,12 @@ impl Screen {
     }
 }
 
-/// Copies part of a window's contents into its image. In a frame, the rounded bottom corners
-/// are left alone; a frameless window's corners are rounded off, smoothly, over its shadow.
+/// Copies part of a window's contents into its image. A frameless window's corners are rounded
+/// off, smoothly, over its shadow (a frame's are only rounded at the top, off the contents).
 fn copy_content(view: &mut View, r: Rect) {
     let (iw, fw, fh, s, rad) = (view.iw(), view.fw(), view.fh(), view.shadow(), view.corner());
     let (left, top) = (view.border(), view.header());
-    let framed = view.framed();
+    let rad = if view.framed() { 0 } else { rad };
     for y in r.y..r.bottom() {
         let fy = top + y;
         let near_edge = fy < rad + 1 || fy >= fh - rad - 1;
@@ -1442,15 +1427,9 @@ fn copy_content(view: &mut View, r: Rect) {
                 continue;
             }
             let d = rounded_distance(fx, fy, fw, fh, rad);
-            if framed {
-                if d <= -24 {
-                    view.image[at] = color | 0xff00_0000;
-                }
-            } else {
-                let cover = (8 - d).clamp(0, 16) as u32;
-                let under = if s > 0 { shadow_at(fx, fy, fw, fh, rad) } else { 0 };
-                view.image[at] = over(premultiply(color, cover * 255 / 16), under);
-            }
+            let cover = (8 - d).clamp(0, 16) as u32;
+            let under = if s > 0 { shadow_at(fx, fy, fw, fh, rad) } else { 0 };
+            view.image[at] = over(premultiply(color, cover * 255 / 16), under);
         }
     }
 }
@@ -1464,25 +1443,10 @@ fn shadow_at(fx: i32, fy: i32, fw: i32, fh: i32, radius: i32) -> u32 {
     ((SHADOW_ALPHA * k / reach * k / reach) as u32) << 24
 }
 
-/// The frame's color at row `fy`, `d` (1/16 pixels, negative inside) from its edge: a dark edge, a
-/// light rim inside it, and the header's glassy gradient with a shine over its top half.
-fn frame_color(fy: i32, d: i32, focused: usize) -> u32 {
-    if d > -16 {
-        return EDGE;
-    }
-    let (top, bottom, rim) = frame_colors(focused);
-    let below = if fy < HEADER { top } else { bottom };
-    if d > -32 {
-        // The rim: bright along the header, fading down the sides.
-        let k = if fy < HEADER { 150 } else { 70 };
-        return mix(rim, below, k);
-    }
-    if fy >= HEADER - 1 {
-        return if fy == HEADER - 1 { EDGE } else { bottom };
-    }
-    let base = mix(bottom, top, (fy * 255 / HEADER) as u32);
-    let half = HEADER / 2;
-    if fy < half { mix(0xffffff, base, (34 * (half - fy) / half) as u32) } else { base }
+/// Like rounded_distance, for a frame: only its top corners are rounded.
+fn frame_distance(fx: i32, fy: i32, fw: i32, fh: i32) -> i32 {
+    let below = fy * 16 + 8 - fh * 16;
+    rounded_distance(fx, fy, fw, fh + 2 * RADIUS, RADIUS).max(below)
 }
 
 /// Sets a frame pixel (frame coordinates) to `color` laid over what's there, `alpha` strong.
@@ -1496,10 +1460,9 @@ fn blend_frame(view: &mut View, fx: i32, fy: i32, color: u32, alpha: u32) {
     view.image[at] = mix(color, under, alpha.min(255)) | (under & 0xff00_0000);
 }
 
-/// The title: left-aligned in the smooth title font, with a soft shadow, cut short with "…" before
-/// the buttons.
+/// The title, in the middle of the header, cut short with "…" where it would reach the buttons.
 fn draw_title(view: &mut View, focused: usize) {
-    let room = view.button_rect(Button::Minimize).x - 14 - 12;
+    let room = view.cw - 2 * (3 * BUTTON_STEP + 6);
     let mut title = view.title.clone();
     let font = &crate::title_font::TITLE;
     if font.width(&title) > room {
@@ -1508,87 +1471,57 @@ fn draw_title(view: &mut View, focused: usize) {
         }
         title.push('…');
     }
-    let baseline = HEADER / 2 + 5;
-    for (dx, dy, color, strength) in [(0, 1, 0x000000u32, 150u32), (0, 0, TITLE_COLOR[focused], 255)] {
-        let mut pen = 14 * 64;
-        for c in title.chars() {
-            let Some(g) = font.glyph_or_box(c) else { continue };
-            let gx = pen / 64 + g.left + dx;
-            let gy = baseline - g.top + dy;
-            for y in 0..g.h {
-                for x in 0..g.w {
-                    let a = g.alpha[y * g.w + x] as u32 * strength / 255;
-                    blend_frame(view, gx + x as i32, gy + y as i32, color, a);
-                }
+    let color = TITLE[focused].load(Ordering::Relaxed);
+    let baseline = HEADER - 10;
+    let mut pen = (view.fw() - font.width(&title)) / 2 * 64;
+    for c in title.chars() {
+        let Some(g) = font.glyph_or_box(c) else { continue };
+        for y in 0..g.h {
+            for x in 0..g.w {
+                let a = g.alpha[y * g.w + x] as u32;
+                blend_frame(view, pen / 64 + g.left + x as i32, baseline - g.top + y as i32, color, a);
             }
-            pen += g.advance;
         }
+        pen += g.advance;
     }
 }
 
-/// A header button: a small glassy pill (close is red on the window in front, and every button
-/// brightens under the pointer) with its mark in white: a bar, a box, or an ×.
+/// A header button: a circle (red for close on the window in front; lighter under the pointer)
+/// with its mark: a bar, a box, or an ×. Everything is smoothed, by distances in 1/16 pixels.
 fn draw_button(view: &mut View, button: Button, focused: usize) {
     let r = view.button_rect(button);
     let hover = view.hover_button == Some(button);
-    let (top, bottom) = match (button, focused == 1, hover) {
-        (Button::Close, _, true) => (0xf0705a, 0xc4321c),
-        (Button::Close, true, false) => (0xd65a45, 0xa22b18),
-        (_, _, true) => (0x6f86ad, 0x3a4c6c),
-        (_, true, false) => (0x55657f, 0x2d394d),
-        _ => (0x4e535c, 0x30343b),
-    };
-    for y in 0..r.h {
-        for x in 0..r.w {
-            // Rounded corners, 4 pixels, smoothed.
-            let d = rounded_distance(x, y, r.w, r.h, 4);
-            let cover = (8 - d).clamp(0, 16) as u32 * 255 / 16;
-            if cover == 0 {
-                continue;
-            }
-            let mut color = if d > -16 { EDGE } else { mix(bottom, top, (y * 255 / r.h) as u32) };
-            if d <= -16 && y < r.h / 2 {
-                color = mix(0xffffff, color, (60 * (r.h / 2 - y) / (r.h / 2)) as u32);
-            }
-            blend_frame(view, r.x + x, r.y + y, color, cover);
-        }
+    let close = button == Button::Close;
+    // (Under the pointer a button is lit as on the window in front.)
+    let lit = if hover { 1 } else { focused };
+    let mut color = if close { CLOSE_COLOR[lit] } else { BUTTON_COLOR[lit] };
+    if hover {
+        color = mix(0xffffff, color, 45);
     }
     let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
-    let white = if focused == 1 || hover { 0xffffff } else { 0xd0d4da };
-    match button {
-        Button::Minimize => {
-            for x in -4..4 {
-                for y in 2..4 {
-                    blend_frame(view, cx + x, cy + y, white, 255);
-                }
-            }
-        }
-        Button::Maximize => {
-            for x in -5..5 {
-                for y in -4..4 {
-                    let on = y <= -3 || y == 3 || x == -5 || x == 4;
-                    if on {
-                        blend_frame(view, cx + x, cy + y, white, 255);
-                    }
-                }
-            }
-        }
-        Button::Close => {
-            // Two smooth diagonal strokes, about 1.6 pixels wide and 8 across. In 1/16 pixels:
-            // the distance from a pixel's center to each stroke (a segment through the middle).
-            let stroke = |across: i32, along: i32| {
-                let off = across.abs() * 181 / 256; // / sqrt(2)
-                let past = (along.abs() * 181 / 256 - 90).max(0); // beyond the stroke's end
-                isqrt((off * off + past * past) as u64) as i32
+    // How far (x, y) is from the line from (x0, y0) to (x1, y1), which is level, upright or at 45°.
+    let segment = |x: i32, y: i32, (x0, y0): (i32, i32), (x1, y1): (i32, i32)| {
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let long = (dx * dx + dy * dy).max(1);
+        let t = ((x - x0) * dx + (y - y0) * dy).clamp(0, long);
+        let (ex, ey) = (x - x0 - dx * t / long, y - y0 - dy * t / long);
+        isqrt((ex * ex + ey * ey) as u64) as i32
+    };
+    let cover = |d: i32| (8 - d).clamp(0, 16) as u32 * 255 / 16;
+    let reach = BUTTON_RADIUS + 1;
+    for y in -reach..reach {
+        for x in -reach..reach {
+            let (px, py) = (x * 16 + 8, y * 16 + 8);
+            let from_middle = isqrt((px * px + py * py) as u64) as i32;
+            blend_frame(view, cx + x, cy + y, color, cover(from_middle - BUTTON_RADIUS * 16));
+            let (mark, d) = match button {
+                // Strokes 1.6 pixels wide.
+                Button::Close => (0xffffff, segment(px, py, (-56, -56), (56, 56)).min(segment(px, py, (-56, 56), (56, -56))) - 13),
+                Button::Minimize => (MARK, segment(px, py, (-64, 40), (64, 40)) - 13),
+                // The edge of an 8-pixel box, 1.4 wide, inside it.
+                Button::Maximize => (MARK, (rounded_distance(x + 4, y + 4, 8, 8, 1) + 11).abs() - 11),
             };
-            for y in -7..=7 {
-                for x in -7..=7 {
-                    let (px, py) = (x * 16 + 8, y * 16 + 8);
-                    let d = stroke(px - py, px + py).min(stroke(px + py, px - py)) - 13;
-                    let cover = (8 - d).clamp(0, 16) as u32 * 255 / 16;
-                    blend_frame(view, cx + x, cy + y, white, cover);
-                }
-            }
+            blend_frame(view, cx + x, cy + y, mark, cover(d));
         }
     }
 }

@@ -1,0 +1,43 @@
+# Builds the games and apps Software offers, and puts them in the release called "software", which
+# is where Kite downloads them. Started by hand, after a Kite release: the packages leave out the
+# libraries Kite has, so they're built against the files of the ISO people are using.
+name: software
+
+on:
+  workflow_dispatch:
+    inputs:
+      kite:
+        description: The Kite release to build for (empty for the latest)
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: software
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get that Kite's files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KITE: ${{ inputs.kite }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xorriso cpio
+          mkdir -p "$RUNNER_TEMP/iso" "$RUNNER_TEMP/stage"
+          gh release download ${KITE:+"$KITE"} --pattern kite.iso --pattern kite.iso.sha256 --dir "$RUNNER_TEMP/iso"
+          (cd "$RUNNER_TEMP/iso" && sha256sum --check kite.iso.sha256)
+          xorriso -osirrox on -indev "$RUNNER_TEMP/iso/kite.iso" -extract /boot/initramfs.cpio "$RUNNER_TEMP/iso/initramfs.cpio"
+          cd "$RUNNER_TEMP/stage"
+          cpio -idm --quiet --no-absolute-filenames < "$RUNNER_TEMP/iso/initramfs.cpio"
+      - name: Build the packages
+        run: KITE_STAGE="$RUNNER_TEMP/stage" JOBS=4 bash software/build-in-container.sh
+      - name: Publish them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash software/publish.sh

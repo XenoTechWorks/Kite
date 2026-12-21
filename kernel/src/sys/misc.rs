@@ -31,8 +31,14 @@ pub fn reboot(magic: u32, magic2: u32, command: u32) -> SysResult {
     }
     match command {
         0 | 0x89AB_CDEF => Ok(0), // what Ctrl+Alt+Del does: nothing here either way
-        0x0123_4567 => crate::arch::power::restart(),
-        0x4321_FEDC | 0xCDEF_0123 => crate::arch::power::off(),
+        0x0123_4567 => {
+            crate::fs::leave_disks();
+            crate::arch::power::restart()
+        }
+        0x4321_FEDC | 0xCDEF_0123 => {
+            crate::fs::leave_disks();
+            crate::arch::power::off()
+        }
         _ => Err(EINVAL),
     }
 }
@@ -132,6 +138,61 @@ pub fn sysinfo(out: u64) -> SysResult {
     buf[80..82].copy_from_slice(&(proc::all().count() as u16).to_le_bytes());
     buf[104..108].copy_from_slice(&1u32.to_le_bytes()); // mem_unit
     user::write(proc::current().space(), out, &buf)?;
+    Ok(0)
+}
+
+/// capget: which privileges a process holds. There are no capabilities here, only root and not:
+/// root holds them all (as on Linux), anybody else none. (D-Bus and libcap-ng ask.) A version we
+/// don't know gets the one we'd like written back and EINVAL, which is how programs find it out.
+pub fn capget(header: u64, data: u64) -> SysResult {
+    const V1: u32 = 0x1998_0330; // one 32-bit set
+    const V2: u32 = 0x2007_1026; // two
+    const V3: u32 = 0x2008_0522; // two (what everybody uses)
+    let space = proc::current().space();
+    let [version, pid]: [u32; 2] = user::read_struct(space, header)?;
+    let sets = match version {
+        V1 => 1,
+        V2 | V3 => 2,
+        _ => {
+            user::write_struct(space, header, &V3)?;
+            return if data == 0 { Ok(0) } else { Err(EINVAL) };
+        }
+    };
+    let creds = if pid == 0 { proc::current().creds } else { proc::get(pid).ok_or(ESRCH)?.creds };
+    if data == 0 {
+        return Ok(0);
+    }
+    // Capabilities 0..=40 (CAP_CHECKPOINT_RESTORE): all of them in the first word, nine in the second.
+    let all = [u32::MAX, 0x1ff];
+    let mut out = [0u32; 6]; // per set: effective, permitted, inheritable
+    if creds.is_root() {
+        for i in 0..sets {
+            out[i * 3] = all[i];
+            out[i * 3 + 1] = all[i];
+        }
+    }
+    user::write(space, data, &out.iter().take(sets * 3).flat_map(|v| v.to_le_bytes()).collect::<alloc::vec::Vec<u8>>())?;
+    Ok(0)
+}
+
+/// capset: a process sets its own privileges. There are none to set apart from being root (which
+/// setuid and friends change), so this checks what it's given and changes nothing. (Programs that
+/// drop privileges, like D-Bus becoming messagebus, call it after setuid; on Linux the capabilities
+/// they keep would stay, here there's nothing to keep.)
+pub fn capset(header: u64, data: u64) -> SysResult {
+    let p = proc::current();
+    let space = p.space();
+    let [version, pid]: [u32; 2] = user::read_struct(space, header)?;
+    if !matches!(version, 0x1998_0330 | 0x2007_1026 | 0x2008_0522) {
+        user::write_struct(space, header, &0x2008_0522u32)?;
+        return Err(EINVAL);
+    }
+    if pid != 0 && pid != p.tgid && pid != p.pid {
+        return Err(EPERM); // only one's own, as on Linux
+    }
+    let mut words = [0u8; 24];
+    let sets = if version == 0x1998_0330 { 1 } else { 2 };
+    user::read(space, data, &mut words[..sets * 12])?;
     Ok(0)
 }
 

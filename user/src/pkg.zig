@@ -197,16 +197,18 @@ fn getOne(name: []const u8, report: bool) u8 {
         rt.err.print("pkg: {s}: not a package name\n", .{name});
         return 1;
     }
-    var file_buf: [80]u8 = undefined;
-    const what = std.fmt.bufPrint(&file_buf, "{s}.tar.gz", .{name}) catch return 1;
     var reporter = Reporter{};
     const progress: ?http.Progress = if (report) .{ .context = &reporter, .report = Reporter.report } else null;
     rt.out.print("Downloading {s}...\n", .{name});
     rt.out.flush();
-    _ = what;
     var pbuf: [600]u8 = undefined;
-    const path = software.download(name, &pbuf, progress) catch |e| {
-        rt.err.print("pkg: can't download {s}: {s}\n", .{ name, if (e == error.NotFound) "the server has no package by that name" else http.errorText(e) });
+    const sha256 = if (findInIndex(name)) |p| p.sha256 else "";
+    const path = software.download(name, sha256, &pbuf, progress) catch |e| {
+        rt.err.print("pkg: can't download {s}: {s}\n", .{ name, switch (e) {
+            error.NotFound => "the server has no package by that name",
+            error.WrongFile => "what came isn't what the list of packages says it should be",
+            else => |other| http.errorText(other),
+        } });
         return 1;
     };
     defer file.remove(path.ptr);

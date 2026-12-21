@@ -97,7 +97,7 @@ static PAGING_MODE: limine::request::PagingModeRequest =
 #[unsafe(link_section = ".limine_requests_end")]
 static REQUESTS_END: RequestsEndMarker = RequestsEndMarker::new();
 
-pub const VERSION: &str = "0.2.0";
+pub const VERSION: &str = "0.2.1";
 
 struct SerialWriter;
 
@@ -195,27 +195,30 @@ extern "C" fn kmain() -> ! {
         true => boot::ok("Power: ACPI (restart and shut down)"),
         false => boot::warn("Power: no usable ACPI tables; the machine can't switch itself off"),
     }
+    let disks = drivers::virtio_blk::init();
+    for (i, mib) in disks.iter().enumerate() {
+        boot::ok(&alloc::format!("Disk: /dev/{}, virtio-blk, {mib} MiB", drivers::virtio_blk::name(i)));
+    }
+    fs::install_disk_devices();
+    // The ISO (and the build's own runs) bring the system in a boot archive and run it from
+    // memory, with home on a disk when there is one. An installed system has no archive: it's on
+    // the disk, in the partition the installer called "Kite system".
     match MODULES.response().and_then(|r| r.modules().iter().find(|m| m.cmdline() == "initramfs").copied()) {
         Some(module) => {
             let count = fs::cpio::unpack(module.data());
             boot::ok(&alloc::format!("Unpacked the root file system: {count} files (cpio initramfs)"));
             // What the bootloader loaded, for the installer to copy onto a disk.
             fs::install_static("/boot/initramfs.cpio", module.data());
-            if let Some(kernel) = KERNEL_FILE.response() {
-                fs::install_static("/boot/kernel", kernel.executable_file().data());
-            }
         }
-        None => boot::report(boot::Status::Failed, "No root file system (the initramfs module is missing)"),
+        None => match fs::mount_root() {
+            Some(Ok(device)) => boot::ok(&alloc::format!("Mounted / (ext2 on /dev/{device})")),
+            Some(Err(why)) => boot::report(boot::Status::Failed, &alloc::format!("Couldn't mount the system partition: {why}")),
+            None => boot::report(boot::Status::Failed, "No root file system (no initramfs module and no Kite system partition)"),
+        },
     }
-    // Home lives on the disk when there is one, so what you make there survives a reboot.
-    let disks = drivers::virtio_blk::init();
-    for (i, mib) in disks.iter().enumerate() {
-        boot::ok(&alloc::format!("Disk: /dev/{}, virtio-blk, {mib} MiB", drivers::virtio_blk::name(i)));
+    if let Some(kernel) = KERNEL_FILE.response() {
+        fs::install_static("/boot/kernel", kernel.executable_file().data());
     }
-    if disks.is_empty() {
-        boot::warn("No disk: files in /root last only until a reboot");
-    }
-    fs::install_disk_devices();
     let tablet = drivers::virtio_input::init();
     match drivers::virtio_net::init() {
         Some(mac) => {
@@ -232,10 +235,15 @@ extern "C" fn kmain() -> ! {
         Some((rate, channels)) => boot::ok(&alloc::format!("Sound: virtio-snd, {rate} Hz, {channels} channel{} (/dev/dsp)", if channels == 1 { "" } else { "s" })),
         None => boot::warn("No sound card: no sound"),
     }
-    match fs::mount_disk("/root") {
-        Some(Ok(device)) => boot::ok(&alloc::format!("Mounted /root (ext2 on /dev/{device})")),
-        Some(Err(why)) => boot::warn(&alloc::format!("Couldn't mount the disk at /root: {why}")),
-        None => {}
+    if !fs::root_on_disk() {
+        if disks.is_empty() {
+            boot::warn("No disk: files in /root last only until a reboot");
+        }
+        match fs::mount_disk("/root") {
+            Some(Ok(device)) => boot::ok(&alloc::format!("Mounted /root (ext2 on /dev/{device})")),
+            Some(Err(why)) => boot::warn(&alloc::format!("Couldn't mount the disk at /root: {why}")),
+            None => {}
+        }
     }
     match (mouse::init(), tablet) {
         (_, true) => boot::ok("Pointer: virtio tablet (absolute), PS/2 keyboard"),

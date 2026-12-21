@@ -46,6 +46,27 @@ pub fn write(path: [*:0]const u8, data: []const u8, mode: usize) Error!void {
     }
 }
 
+/// Is the system itself on a disk (an installed Kite: `/` is the "Kite system" partition), so
+/// what's changed anywhere lasts? On the ISO, `/` starts afresh from the boot archive each time
+/// and only /root (when there's a disk) lasts.
+pub fn rootOnDisk() bool {
+    var buf: [256]u8 = undefined;
+    const fd: i32 = switch (sys.open("/proc/mounts", sys.O_RDONLY, 0)) {
+        .ok => |fd| @intCast(fd),
+        .err => return false,
+    };
+    defer sys.close(fd);
+    const n = switch (sys.read(fd, &buf)) {
+        .ok => |n| n,
+        .err => return false,
+    };
+    // The first line is /'s: "/dev/vda2 / ext2 ..." or "rootfs / tmpfs ...".
+    var words = std.mem.tokenizeAny(u8, buf[0..n], " \n");
+    const source = words.next() orelse return false;
+    const at = words.next() orelse return false;
+    return std.mem.startsWith(u8, source, "/dev/") and std.mem.eql(u8, at, "/");
+}
+
 pub fn remove(path: [*:0]const u8) void {
     _ = sys.syscall3(263, @bitCast(@as(isize, -100)), @intFromPtr(path), 0); // unlinkat
 }

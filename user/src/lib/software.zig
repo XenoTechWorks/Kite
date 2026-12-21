@@ -1,12 +1,15 @@
 //! Software's packages: the catalog a server offers, and the ones installed here.
 //!
-//! A server (software/build.py makes one; run.sh serves it) has an `index` (one paragraph of
-//! "Key: value" lines per package), NAME.tar.gz for each package and icons/NAME.png.
+//! A server has an `index` (one paragraph of "Key: value" lines per package), NAME.tar.gz for each
+//! package and icons.tar (NAME.png for each), all in one folder: Kite's is a release on GitHub (its files can't be
+//! in folders). software/build.py makes one in out/software, which run.sh serves.
 //!
-//! An installed package is unpacked into /root/.local/software/NAME, on the disk, so it's still
-//! there after a restart. Its .package/links names the paths it puts on the system; each becomes
-//! a symlink into that folder. The root filesystem is rebuilt from the boot archive every boot,
-//! so init has them linked again each time (`pkg activate`).
+//! An installed package is unpacked into /var/lib/software/NAME. Its .package/links names the
+//! paths it puts on the system; each becomes a symlink into that folder. On an installed system
+//! all of that is on the disk and stays. On the ISO the root filesystem is rebuilt from the boot
+//! archive every boot: there /var/lib/software is a link to /root/.local/software, on the disk
+//! when there is one (`prepareStore`), and init has the packages linked again each time
+//! (`pkg activate`).
 
 const std = @import("std");
 const rt = @import("rt.zig");
@@ -14,14 +17,18 @@ const file = @import("file.zig");
 const gzip = @import("gzip.zig");
 const tar = @import("tar.zig");
 const http = @import("http.zig");
+const systembus = @import("systembus.zig");
 const sys = rt.sys;
 
 const gpa = std.heap.page_allocator;
 
-pub const store = "/root/.local/software";
-/// The build machine, as QEMU's user network shows it, where run.sh serves out/software.
-pub const default_server = "http://10.0.2.2:8086/";
-/// `server=URL` here points Software somewhere else.
+pub const store = "/var/lib/software";
+/// Where the store really is on the ISO: home, the part that lasts.
+const store_in_home = "/root/.local/software";
+/// The files of the release "software" on GitHub (.github/workflows/software.yml puts them there).
+pub const default_server = "https://github.com/XenoTechWorks/Kite/releases/download/software/";
+/// `server=URL` here points Software somewhere else. So does `software=URL` on the kernel's command
+/// line: run.sh and the tests give the build machine's out/software that way.
 pub const config = "/root/.config/software.conf";
 
 pub const Package = struct {
@@ -37,6 +44,8 @@ pub const Package = struct {
     installed_size: usize = 0,
     /// Other packages it needs, comma-separated ("mesa, neverball").
     depends: []const u8 = "",
+    /// The download's SHA-256, in hexadecimal.
+    sha256: []const u8 = "",
 };
 
 /// One paragraph of an index (or a package's .package/info).
@@ -49,6 +58,7 @@ pub fn parseOne(paragraph: []const u8) Package {
         const value = std.mem.trimEnd(u8, line[colon + 2 ..], "\r ");
         if (std.mem.eql(u8, key, "Package")) p.name = value;
         if (std.mem.eql(u8, key, "Title")) p.title = value;
+        if (std.mem.eql(u8, key, "SHA256")) p.sha256 = value;
         if (std.mem.eql(u8, key, "Category")) p.category = value;
         if (std.mem.eql(u8, key, "Version")) p.version = value;
         if (std.mem.eql(u8, key, "About")) p.about = value;
@@ -112,30 +122,29 @@ pub fn validName(name: []const u8) bool {
 
 // ---- the server ----
 
-/// The server's address, ending in "/".
+/// The server's address, ending in "/": the one set in `config`, or else the one the kernel's
+/// command line gives, or else Kite's own.
 pub fn server(buf: []u8) []const u8 {
-    var tmp: [512]u8 = undefined;
-    const fd: i32 = switch (sys.open(config, sys.O_RDONLY, 0)) {
-        .ok => |fd| @intCast(fd),
-        .err => return default_server,
-    };
-    defer sys.close(fd);
-    const n = switch (sys.read(fd, &tmp)) {
-        .ok => |n| n,
-        .err => return default_server,
-    };
-    var lines = std.mem.splitScalar(u8, tmp[0..n], '\n');
-    while (lines.next()) |line| {
-        const l = std.mem.trim(u8, line, " \r\t");
-        if (!std.mem.startsWith(u8, l, "server=")) continue;
-        const url = l["server=".len..];
-        const slash: []const u8 = if (std.mem.endsWith(u8, url, "/")) "" else "/";
-        return std.fmt.bufPrint(buf, "{s}{s}", .{ url, slash }) catch default_server;
-    }
-    return default_server;
+    const url = setting(buf, config, "server=") orelse setting(buf, "/proc/cmdline", "software=") orelse return default_server;
+    if (std.mem.endsWith(u8, url, "/")) return url;
+    if (url.len == buf.len) return default_server;
+    buf[url.len] = '/';
+    return buf[0 .. url.len + 1];
 }
 
-/// Something on the server: "index", "NAME.tar.gz", "icons/NAME.png". The caller frees it.
+/// What follows `key` in the file at `path`, copied into buf.
+fn setting(buf: []u8, path: [*:0]const u8, key: []const u8) ?[]const u8 {
+    const text = file.read(path) catch return null;
+    defer gpa.free(text);
+    var words = std.mem.tokenizeAny(u8, text, " \t\r\n");
+    while (words.next()) |w| {
+        if (!std.mem.startsWith(u8, w, key) or w.len == key.len) continue;
+        return std.fmt.bufPrint(buf, "{s}", .{w[key.len..]}) catch null;
+    }
+    return null;
+}
+
+/// Something on the server: "index", "NAME.tar.gz", "icons.tar". The caller frees it.
 pub fn fetch(what: []const u8, progress: ?http.Progress) http.Error![]u8 {
     var sbuf: [512]u8 = undefined;
     var ubuf: [700]u8 = undefined;
@@ -260,6 +269,19 @@ fn readLink(path: [*:0]const u8, buf: []u8) ?[]const u8 {
 
 /// Links every installed package; returns how many there are. Ones with files missing (cut off
 /// while being installed) are named in `damaged` (comma-separated), to be installed again.
+/// Makes the store's folder: on the disk on an installed system; on the ISO a link to the one in
+/// /root (init calls this before linking the packages in).
+pub fn prepareStore() void {
+    file.makePath("/var/lib");
+    if (file.rootOnDisk()) {
+        file.makeDir(store, 0o755);
+        return;
+    }
+    file.makePath(store_in_home);
+    var st: sys.Stat = undefined;
+    if (sys.lstat(store, &st) != .ok) _ = sys.syscall2(88, @intFromPtr(store_in_home), @intFromPtr(store)); // symlink
+}
+
 pub fn activateAll() usize {
     var d: [512]u8 = undefined;
     return activateAllNoting(&d).count;
@@ -288,8 +310,9 @@ pub fn activateAllNoting(damaged: []u8) Activated {
 pub const InstallError = error{ NotAPackage, CantWrite, OutOfMemory };
 
 /// Downloads a package to the disk, beside the store (big ones needn't fit in memory). Returns
-/// where it is; the caller removes it once it's installed.
-pub fn download(name: []const u8, buf: []u8, progress: ?http.Progress) http.Error![:0]const u8 {
+/// where it is; the caller removes it once it's installed. `sha256` is what the index says about
+/// it ("" when it says nothing): anything else that comes is thrown away.
+pub fn download(name: []const u8, sha256: []const u8, buf: []u8, progress: ?http.Progress) (http.Error || error{WrongFile})![:0]const u8 {
     file.makePath(store);
     const path = std.fmt.bufPrintSentinel(buf, "{s}/.download-{s}.tar.gz", .{ store, name }, 0) catch return error.BadUrl;
     var sbuf: [512]u8 = undefined;
@@ -299,7 +322,28 @@ pub fn download(name: []const u8, buf: []u8, progress: ?http.Progress) http.Erro
         file.remove(path.ptr);
         return e;
     };
+    if (sha256.len > 0 and !hasHash(path.ptr, sha256)) {
+        file.remove(path.ptr);
+        return error.WrongFile;
+    }
     return path;
+}
+
+/// Whether the file at `path` has this SHA-256.
+fn hasHash(path: [*:0]const u8, wanted: []const u8) bool {
+    const fd: i32 = switch (sys.open(path, sys.O_RDONLY, 0)) {
+        .ok => |fd| @intCast(fd),
+        .err => return false,
+    };
+    defer sys.close(fd);
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    var chunk: [64 * 1024]u8 = undefined;
+    while (true) switch (sys.read(fd, &chunk)) {
+        .ok => |n| if (n == 0) break else h.update(chunk[0..n]),
+        .err => |e| if (e != sys.EINTR) return false,
+    };
+    const hex = std.fmt.bytesToHex(h.finalResult(), .lower);
+    return std.ascii.eqlIgnoreCase(&hex, wanted);
 }
 
 /// Installs a downloaded NAME.tar.gz from the disk, unpacking it as it's read.
@@ -369,7 +413,10 @@ fn installFrom(name: []const u8, data: *std.Io.Reader) InstallError!Linked {
         _ = file.removeTree(tmp);
         return error.CantWrite;
     }
-    return activate(name);
+    const linked = activate(name);
+    // D-Bus's system bus starts now, not at the next boot (Flatpak needs it to run apps).
+    if (std.mem.eql(u8, name, "dbus")) _ = systembus.start();
+    return linked;
 }
 
 /// Takes a package's links away and deletes its folder. Files it shared with other packages

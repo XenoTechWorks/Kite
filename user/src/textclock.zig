@@ -5,6 +5,7 @@
 const std = @import("std");
 const rt = @import("lib/rt.zig");
 const ui = @import("lib/ui.zig");
+const tz = @import("lib/tz.zig");
 const sys = rt.sys;
 pub const _start = rt._start;
 comptime {
@@ -30,7 +31,8 @@ fn centered(win: *ui.Window, y: usize, s: []const u8) void {
 
 fn draw(win: *ui.Window, twelve_hour: bool) ui.Rect {
     const t = now(0); // CLOCK_REALTIME (UTC)
-    const secs: u64 = @intCast(@max(t.sec, 0));
+    const zone = tz.at(t.sec);
+    const secs: u64 = @intCast(@max(t.sec + zone.offset, 0)); // on the wall
     const day_secs = secs % 86400;
     const days = secs / 86400;
     const ymd = civil(days);
@@ -49,7 +51,7 @@ fn draw(win: *ui.Window, twelve_hour: bool) ui.Rect {
     }
     win.color(.white, false);
     const weekday = weekdays[(days + 4) % 7]; // 1 January 1970 was a Thursday
-    centered(win, 2, std.fmt.bufPrint(&buf, "{s} {d} {s} {d} UTC", .{ weekday, ymd.day, months[ymd.month - 1], ymd.year }) catch "");
+    centered(win, 2, std.fmt.bufPrint(&buf, "{s} {d} {s} {d} {s}", .{ weekday, ymd.day, months[ymd.month - 1], ymd.year, zone.abbrev() }) catch "");
 
     const up: u64 = @intCast(@max(now(1).sec, 0)); // CLOCK_MONOTONIC: time since boot
     win.color(.gray, false);

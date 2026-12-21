@@ -125,6 +125,8 @@ pub const Entry = struct {
     anchor: ?usize = null,
     placeholder: []const u8,
     on_activate: ?Callback = null,
+    /// Runs after a key or a paste changes the text.
+    on_change: ?Callback = null,
     /// A password: shown as dots, and it can't be copied.
     secret: bool = false,
 
@@ -233,7 +235,7 @@ pub const App = struct {
     /// The pointer, for hover effects inside a widget (list rows).
     pointer_x: i32 = -1,
     pointer_y: i32 = -1,
-    /// Sees every key first (while typing in a field: only Ctrl+ keys); returns true if it used
+    /// Sees every key first (while typing in a field: only Ctrl+ keys and Escape); returns true if it used
     /// it (for keyboard shortcuts).
     on_key: ?*const fn (app: *App, key: win.Key) bool = null,
     /// The monospaced font, loaded when a text area needs it.
@@ -485,7 +487,8 @@ pub const App = struct {
     fn key(app: *App, k: win.Key) void {
         // A field with the keyboard gets typing first; otherwise the app's shortcuts do.
         const typing = app.focus != null and (app.focus.?.kind == .entry or app.focus.?.kind == .text);
-        if (!typing or k.ctrl) if (app.on_key) |f| if (f(app, k)) return;
+        // (Escape types nothing, so it's always the app's.)
+        if (!typing or k.ctrl or k.code == 27) if (app.on_key) |f| if (f(app, k)) return;
         const in_text = app.focus != null and app.focus.?.kind == .text;
         if (k.code == 9 and !in_text) { // Tab, Shift+Tab: the next or previous widget gets the keyboard
             app.focus = app.nextFocus(k.shift);
@@ -913,6 +916,12 @@ pub fn setItems(w: *Widget, items: []const []const u8) void {
     l.scroll = 0;
 }
 
+/// Selects a row of a list (or none), without running its on_select.
+pub fn setSelected(w: *Widget, row: ?usize) void {
+    const l = &w.kind.list;
+    l.selected = if (row) |r| (if (r < l.len()) r else null) else null;
+}
+
 /// The selected row of a list, if any.
 pub fn selected(w: *const Widget) ?usize {
     return w.kind.list.selected;
@@ -965,6 +974,16 @@ fn collectFocusable(w: *Widget, found: *[64]*Widget, n: *usize) void {
 }
 
 fn editEntry(app: *App, e: *Entry, k: win.Key) void {
+    const before = std.hash.Wyhash.hash(e.len, e.text());
+    editEntryText(app, e, k);
+    if (e.on_change) |cb| if (std.hash.Wyhash.hash(e.len, e.text()) != before) cb.f(app, cb.ctx);
+}
+
+fn editEntryText(app: *App, e: *Entry, k: win.Key) void {
+    // A click puts the anchor down where the cursor goes, for dragging out a selection. If
+    // nothing was dragged, that empty selection is dropped: else the next keys would treat the
+    // text between it and the cursor as selected, and typing "ab" would leave "b".
+    if (e.anchor != null and e.anchor.? == e.cursor) e.anchor = null;
     // Moving with shift held stretches the selection; without it, the selection ends.
     const moves = k.code == win.Key.left or k.code == win.Key.right or k.code == win.Key.home or k.code == win.Key.end;
     if (moves) {

@@ -12,6 +12,8 @@ const rt = @import("lib/rt.zig");
 const software = @import("lib/software.zig");
 const accounts = @import("lib/accounts.zig");
 const lumenconf = @import("lib/lumenconf.zig");
+const file = @import("lib/file.zig");
+const systembus = @import("lib/systembus.zig");
 const sys = rt.sys;
 pub const _start = rt._start;
 comptime {
@@ -93,6 +95,15 @@ fn startGreeter() void {
     report(true, "Started the login screen (pid {d})", .{pid});
 }
 
+/// D-Bus's system bus, when Software's "dbus" package is installed (lib/systembus.zig).
+fn startSystemBus() void {
+    switch (systembus.start()) {
+        .started => |pid| report(true, "Started D-Bus's system bus (pid {d})", .{pid}),
+        .failed => report(false, "Couldn't start D-Bus's system bus", .{}),
+        .running, .unavailable => {},
+    }
+}
+
 fn showFile(path: [*:0]const u8) void {
     switch (sys.open(path, sys.O_RDONLY, 0)) {
         .ok => |fd| {
@@ -126,9 +137,11 @@ fn startShell() usize {
     return pid;
 }
 
-/// What Software installed is kept on the disk, but the links that put it in place are on the
-/// root filesystem, which starts afresh every boot.
+/// What Software installed is kept on the disk. On the ISO the links that put it in place are on
+/// the root filesystem, which starts afresh every boot; on an installed system they're there
+/// already, and this just mends any that are missing.
 fn linkSoftware() void {
+    software.prepareStore();
     var dbuf: [512]u8 = undefined;
     const a = software.activateAllNoting(&dbuf);
     const n = a.count;
@@ -136,10 +149,23 @@ fn linkSoftware() void {
     if (a.damaged.len > 0) report(false, "Some installed apps are missing files (install them again): {s}", .{a.damaged});
 }
 
+/// /etc/machine-id: 32 hex digits naming this computer, which D-Bus and programs built for systemd
+/// read. Made once, from random bytes (on the ISO /etc starts afresh, so it's new every boot).
+fn ensureMachineId() void {
+    var st: sys.Stat = undefined;
+    if (sys.stat("/etc/machine-id", &st) == .ok) return;
+    var bytes: [16]u8 = undefined;
+    if (sys.check(sys.syscall3(318, @intFromPtr(&bytes), bytes.len, 0)) != .ok) return; // getrandom
+    const text: [33]u8 = std.fmt.bytesToHex(bytes, .lower) ++ "\n".*;
+    file.write("/etc/machine-id", &text, 0o444) catch report(false, "Couldn't write /etc/machine-id", .{});
+}
+
 pub fn main(_: rt.Args) u8 {
+    ensureMachineId();
     const people = accounts.restore();
     report(true, "Accounts: {d} can log in", .{people});
     linkSoftware();
+    startSystemBus();
     var first = true;
     while (true) {
         if (first) showFile("/etc/motd");

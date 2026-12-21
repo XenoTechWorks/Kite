@@ -5,7 +5,9 @@
 //!     id [NAME]           the numbers behind it
 //!     login               ask for a name and password, then start that person's shell
 //!     su [NAME]           become them in a new shell (root is the default)
-//!     useradd NAME        make an account
+//!     sudo COMMAND...     run one command as root, for administrators (those in the group
+//!                         "wheel", like the account the installer makes), with their own password
+//!     useradd NAME        make an account (useradd -G wheel NAME: an administrator's)
 //!     passwd [NAME]       set a password
 //!
 //! Accounts live in /etc/passwd, and their passwords, hashed, in /etc/shadow, which only root can
@@ -53,6 +55,7 @@ pub fn main(args: rt.Args) u8 {
     }
     if (std.mem.startsWith(u8, name, "whoami")) return whoami();
     if (std.mem.startsWith(u8, name, "login")) return login();
+    if (std.mem.startsWith(u8, name, "sudo")) return sudo(args);
     if (std.mem.startsWith(u8, name, "su")) return su(args.get(1) orelse "root");
     if (std.mem.startsWith(u8, name, "useradd")) return useradd(args);
     if (std.mem.startsWith(u8, name, "passwd")) return passwd(args.get(1));
@@ -75,9 +78,12 @@ fn askSecret(prompt: []const u8, buf: []u8) ?[]const u8 {
         _ = sys.syscall3(16, 0, 0x5402, @intFromPtr(&quiet));
     }
     defer {
-        if (have_tty) _ = sys.syscall3(16, 0, 0x5402, @intFromPtr(&saved));
-        rt.out.write("\n");
-        rt.out.flush();
+        // (The Enter that ended it wasn't shown either. From a pipe there was none to show.)
+        if (have_tty) {
+            _ = sys.syscall3(16, 0, 0x5402, @intFromPtr(&saved));
+            rt.out.write("\n");
+            rt.out.flush();
+        }
     }
     return readLine(buf);
 }
@@ -188,6 +194,96 @@ fn su(who: []const u8) u8 {
     return become(a, false);
 }
 
+/// Runs one command as root for an administrator, who proves with their own password that it's
+/// them. -S takes the password from the input without asking (for programs that ask themselves:
+/// admin.zig), and -v only checks it.
+fn sudo(args: rt.Args) u8 {
+    var first: usize = 1;
+    var quiet = false;
+    var only_check = false;
+    while (args.get(first)) |arg| : (first += 1) {
+        if (std.mem.eql(u8, arg, "-S")) {
+            quiet = true;
+        } else if (std.mem.eql(u8, arg, "-v")) {
+            only_check = true;
+        } else if (std.mem.eql(u8, arg, "--")) {
+            first += 1;
+            break;
+        } else if (arg.len > 0 and arg[0] == '-') {
+            rt.err.write("usage: sudo [-S] COMMAND [ARGUMENTS]\n");
+            return 2;
+        } else break;
+    }
+    const command = args.get(first) orelse if (only_check) "" else {
+        rt.err.write("usage: sudo [-S] COMMAND [ARGUMENTS]\n");
+        return 2;
+    };
+    const text = readFileOrEmpty(passwd_path);
+    defer gpa.free(text);
+    const root = findAccount(text, null, 0) orelse return 1;
+    const uid = realUid();
+    var caller: []const u8 = "root";
+    if (uid != 0) {
+        const me = findAccount(text, null, uid) orelse {
+            rt.err.write("sudo: you have no account here\n");
+            return 1;
+        };
+        if (!accounts.isAdmin(me.name)) {
+            rt.err.print("sudo: {s} isn't an administrator of this computer\n", .{me.name});
+            return 1;
+        }
+        caller = me.name;
+        var prompt_buf: [96]u8 = undefined;
+        const prompt = if (quiet) "" else std.fmt.bufPrint(&prompt_buf, "Password for {s}: ", .{me.name}) catch "Password: ";
+        var tries: usize = if (quiet) 1 else 3;
+        while (!provePassword(me.name, prompt)) {
+            const ts = [2]usize{ 1, 0 }; // guessing should take long
+            _ = sys.syscall2(sys.nr.nanosleep, @intFromPtr(&ts), 0);
+            rt.err.write("sudo: wrong password\n");
+            tries -= 1;
+            if (tries == 0) return 1;
+        }
+    }
+    if (only_check) return 0;
+    if (!accounts.become(root)) {
+        rt.err.write("sudo: can't become root\n");
+        return 1;
+    }
+
+    // Root's own environment, not the caller's (which could lead a program astray), except for
+    // where the desktop is, so the command can open a window.
+    var env: accounts.Env = undefined;
+    env.init(root);
+    var kept: [2][320]u8 = undefined;
+    for ([_][]const u8{ "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR" }, &kept) |key, *b| {
+        const value = rt.getenv(key) orelse continue;
+        env.add(std.fmt.bufPrintSentinel(b, "{s}={s}", .{ key, value }, 0) catch continue);
+    }
+
+    // Who it is really, for programs that care (Settings: whose password "Your password" is).
+    var who_buf: [64]u8 = undefined;
+    if (std.fmt.bufPrintSentinel(&who_buf, "SUDO_USER={s}", .{caller}, 0)) |v| env.add(v) else |_| {}
+
+    var argv: [256:null]?[*:0]const u8 = @splat(null);
+    var n: usize = 0;
+    while (args.get(first + n)) |arg| : (n += 1) {
+        if (n == argv.len) {
+            rt.err.write("sudo: too many arguments\n");
+            return 1;
+        }
+        argv[n] = (gpa.dupeSentinel(u8, arg, 0) catch return 1).ptr;
+    }
+    var buf: [512]u8 = undefined;
+    if (std.mem.indexOfScalar(u8, command, '/') != null) {
+        if (rt.cstr(&buf, command)) |p| _ = sys.syscall3(sys.nr.execve, @intFromPtr(p), @intFromPtr(&argv), @intFromPtr(&env.vars));
+    } else for ([_][]const u8{ "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/games" }) |dir| {
+        const p = std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ dir, command }, 0) catch break;
+        _ = sys.syscall3(sys.nr.execve, @intFromPtr(p.ptr), @intFromPtr(&argv), @intFromPtr(&env.vars));
+    }
+    rt.err.print("sudo: can't run {s}\n", .{command});
+    return 127;
+}
+
 fn login() u8 {
     while (true) {
         var namebuf: [64]u8 = undefined;
@@ -217,13 +313,7 @@ fn login() u8 {
 }
 
 /// Names go into /etc/passwd, where ":" means something, and into paths.
-fn validName(name: []const u8) bool {
-    if (name.len == 0 or name.len > 32 or !std.ascii.isLower(name[0])) return false;
-    for (name) |c| {
-        if (!(std.ascii.isLower(c) or std.ascii.isDigit(c) or c == '-' or c == '_')) return false;
-    }
-    return true;
-}
+const validName = accounts.validName;
 
 fn useradd(args: rt.Args) u8 {
     if (realUid() != 0) {
@@ -232,15 +322,23 @@ fn useradd(args: rt.Args) u8 {
     }
     var who: ?[]const u8 = null;
     var want_uid: ?u32 = null;
+    var admin = false;
     var i: usize = 1;
     while (args.get(i)) |arg| : (i += 1) {
         if (std.mem.eql(u8, arg, "-u")) {
             i += 1;
             want_uid = std.fmt.parseInt(u32, args.get(i) orelse "", 10) catch null;
+        } else if (std.mem.eql(u8, arg, "-G")) {
+            i += 1;
+            if (!std.mem.eql(u8, args.get(i) orelse "", accounts.admin_group)) {
+                rt.err.write("useradd: the only group to add people to is wheel (administrators)\n");
+                return 2;
+            }
+            admin = true;
         } else who = arg;
     }
     const name = who orelse {
-        rt.err.write("usage: useradd [-u UID] NAME\n");
+        rt.err.write("usage: useradd [-u UID] [-G wheel] NAME\n");
         return 2;
     };
     if (!validName(name)) {
@@ -270,6 +368,11 @@ fn useradd(args: rt.Args) u8 {
     // And a group of their own, with the same number.
     var group_line: [128]u8 = undefined;
     _ = append("/etc/group", std.fmt.bufPrint(&group_line, "{s}:x:{d}:\n", .{ name, uid }) catch return 1);
+
+    if (admin) accounts.makeAdmin("/etc/group", name) catch {
+        rt.err.write("useradd: can't write /etc/group\n");
+        return 1;
+    };
 
     var shadow_line: [128]u8 = undefined;
     const shadow_entry = std.fmt.bufPrint(&shadow_line, "{s}::::::::\n", .{name}) catch return 1;

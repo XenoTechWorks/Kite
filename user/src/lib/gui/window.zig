@@ -8,6 +8,7 @@ const std = @import("std");
 const sys = @import("../sys.zig");
 const Canvas = @import("canvas.zig").Canvas;
 const Rect = @import("canvas.zig").Rect;
+const mix = @import("canvas.zig").mix;
 const wayland = @import("wayland.zig");
 
 // The kernel's window ioctls (kernel/src/sys/fs.rs).
@@ -95,6 +96,29 @@ pub const Event = union(enum) {
     tick,
     /// (Desktop windows only) a window opened, closed, changed its title, or got the keyboard.
     windows,
+};
+
+/// What window frames look like, here and in Lumen: flat, in one color, the window in front tinted
+/// with the accent color.
+pub const FrameColors = struct {
+    active: u32,
+    inactive: u32,
+    title_active: u32,
+    title_inactive: u32,
+
+    pub fn of(light: bool, accent: u32) FrameColors {
+        return if (light) .{
+            .active = mix(0xf2f3f5, accent, 30),
+            .inactive = 0xe1e3e8,
+            .title_active = 0x1d2129,
+            .title_inactive = 0x7a818c,
+        } else .{
+            .active = mix(0x2a2e37, accent, 60),
+            .inactive = 0x3b404b,
+            .title_active = 0xeef1f6,
+            .title_inactive = 0x9aa3b2,
+        };
+    }
 };
 
 pub const Window = struct {
@@ -233,11 +257,10 @@ pub const Window = struct {
         _ = ioctl(self.fd, WINDOW_MINIMIZE, id);
     }
 
-    /// The window color: frames of the window in front go from `top` to `bottom` (0xRRGGBB),
-    /// with a `rim` of light inside their edge.
-    pub fn setTheme(self: *Window, top: u32, bottom: u32, rim: u32) void {
+    /// The colors of the kernel's window frames (0xRRGGBB).
+    pub fn setTheme(self: *Window, frame: FrameColors) void {
         if (self.wl != null) return;
-        var colors = [3]u32{ top, bottom, rim };
+        var colors = [4]u32{ frame.inactive, frame.active, frame.title_inactive, frame.title_active };
         _ = ioctl(self.fd, WINDOW_THEME, @intFromPtr(&colors));
     }
 

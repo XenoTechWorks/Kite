@@ -3,8 +3,13 @@
 //! where a file is. File systems:
 //!
 //! - an in-memory one (like tmpfs) for `/`, filled from the boot archive;
-//! - ext2 on a disk, mounted at `/root` when a disk is attached (see `mount_disk`);
+//! - ext2 on a disk: on an installed system the whole of `/` (`mount_root`), with `/dev`, `/sys`,
+//!   `/tmp`, `/run` and `/boot` still in memory; on the ISO, `/root` when a disk is attached
+//!   (`mount_disk`); and anywhere a program mounts one (`mount`);
 //! - `/proc`, made up on each lookup; device files; and pipes (in `pipe`).
+//!
+//! What's mounted where is a table of paths (`MountTable`) that `lookup` checks as it walks; the
+//! in-memory tree (`root`) is what's left where nothing is mounted.
 //!
 //! Paths are resolved as text: the current directory is an absolute path, and "." / ".." / symlinks
 //! are worked out before walking the tree.
@@ -45,6 +50,8 @@ pub enum Device {
     Pts(u32),
     Null,
     Zero,
+    /// /dev/full: zeros to read, and always full to write to (ENOSPC).
+    Full,
     Random,
     /// /dev/window: each open makes a new window on the screen (console.rs).
     Window,
@@ -77,6 +84,9 @@ pub enum Kind {
     Static(&'static [u8]),
     /// A file in memory pages (memfd_create; fs/memfile.rs).
     Memory(Mutex<memfile::MemFile>),
+    /// /proc itself: what's in it is made up afresh each time something looks, so a program that
+    /// holds it open (bubblewrap does, across pivot_root) sees processes and files as they are now.
+    ProcRoot,
 }
 
 /// What kind of thing a node is, whatever file system it's on.
@@ -120,9 +130,8 @@ pub const S_IFMT_MASK: u32 = 0o170000;
 pub const S_ISUID: u32 = 0o4000;
 pub const S_ISGID: u32 = 0o2000;
 
-/// Device numbers reported by stat: the in-memory file system and the first disk (like /dev/vda).
+/// The device number stat reports for the in-memory file system (each ext2 has its own).
 const DEV_MEMORY: u64 = 1;
-const DEV_DISK: u64 = (253 << 8) | 0;
 
 static NEXT_INO: AtomicU64 = AtomicU64::new(1);
 
@@ -140,6 +149,19 @@ impl Node {
 
     pub fn dir() -> Arc<Node> {
         Node::new(Kind::Dir(Mutex::new(BTreeMap::new())), 0o755)
+    }
+
+    /// What a /proc/<pid>/ns link ("mnt:[4026531841]") leads to: the namespace, as a read-only
+    /// object whose inode number is its id (so two processes in one compare equal).
+    fn namespace(id: u64) -> Arc<Node> {
+        Arc::new(Node {
+            ino: id,
+            mode: Mutex::new(0o444),
+            owner: Mutex::new((0, 0)),
+            kind: Kind::File(Mutex::new(Vec::new())),
+            mtime: AtomicU64::new(0),
+            links: AtomicU64::new(1),
+        })
     }
 
     pub fn file(data: Vec<u8>, mode: u32) -> Arc<Node> {
@@ -180,7 +202,7 @@ impl Node {
 
     pub fn kind_of(&self) -> Type {
         match &self.kind {
-            Kind::Dir(_) => Type::Dir,
+            Kind::Dir(_) | Kind::ProcRoot => Type::Dir,
             Kind::File(_) => Type::File,
             Kind::Symlink(_) => Type::Symlink,
             Kind::Device(d) => Type::Device(*d),
@@ -204,8 +226,8 @@ impl Node {
     }
 
     pub fn dev(&self) -> u64 {
-        match self.kind {
-            Kind::Ext2(..) => DEV_DISK,
+        match &self.kind {
+            Kind::Ext2(fs, _) => fs.dev,
             _ => DEV_MEMORY,
         }
     }
@@ -276,7 +298,7 @@ impl Node {
             Kind::Memory(m) => m.lock().size(),
             Kind::Symlink(target) => target.len() as u64,
             Kind::Dir(entries) => entries.lock().len() as u64 * 32,
-            Kind::Device(_) | Kind::Socket | Kind::ProcMem(_) => 0,
+            Kind::Device(_) | Kind::Socket | Kind::ProcMem(_) | Kind::ProcRoot => 0,
             Kind::Static(data) => data.len() as u64,
             Kind::Ext2(..) => self.ext2_info().map_or(0, |i| i.size),
         }
@@ -381,6 +403,7 @@ impl Node {
         match &self.kind {
             Kind::Dir(entries) => entries.lock().get(name).cloned().ok_or(ENOENT),
             Kind::Ext2(fs, ino) => Ok(Node::ext2(fs.clone(), fs.lookup(*ino, name)?)),
+            Kind::ProcRoot => procfs::build().child(name),
             _ => Err(ENOTDIR),
         }
     }
@@ -388,6 +411,7 @@ impl Node {
     /// (name, inode number, Linux d_type) for every entry, "." and ".." included.
     pub fn list(&self) -> Result<Vec<(String, u64, u8)>, Errno> {
         match &self.kind {
+            Kind::ProcRoot => procfs::build().list(),
             Kind::Dir(entries) => {
                 let mut out: Vec<(String, u64, u8)> = alloc::vec![(".".into(), self.ino, 4), ("..".into(), self.ino, 4)];
                 for (name, child) in entries.lock().iter() {
@@ -584,7 +608,14 @@ pub fn normalize(base: &str, path: &str) -> String {
 /// Finds the node at an absolute path. Symlinks along the way are followed; the last one only when
 /// `follow` is set.
 pub fn lookup(path: &str, follow: bool) -> Result<Arc<Node>, Errno> {
-    lookup_depth(path, follow, 0)
+    lookup_depth(&mounts(), path, follow, 0)
+}
+
+/// Finds a node as the system sees it, whatever mount namespace the caller is in (what a sandbox
+/// mounts "devpts" or "sysfs" from).
+pub fn lookup_system(path: &str) -> Result<Arc<Node>, Errno> {
+    let table = system_mounts().table.lock().clone();
+    lookup_depth(&table, path, true, 0)
 }
 
 /// Names in a directory are at most 255 bytes, as on Linux (ext2 keeps a name's length in one
@@ -593,17 +624,20 @@ pub fn check_name(name: &str) -> Result<(), Errno> {
     if name.len() > 255 { Err(ENAMETOOLONG) } else { Ok(()) }
 }
 
-fn lookup_depth(path: &str, follow: bool, depth: u32) -> Result<Arc<Node>, Errno> {
+fn lookup_depth(mounts: &BTreeMap<String, Mount>, path: &str, follow: bool, depth: u32) -> Result<Arc<Node>, Errno> {
     if depth > 16 {
         return Err(ELOOP);
     }
     let path = normalize("/", path);
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
-    let mut node = root().clone();
+    // Only the folders past the top need checking, and only if something's mounted there.
+    let below_root = mounts.len() > usize::from(mounts.contains_key("/"));
+    let mut node = mounts.get("/").map_or_else(|| root().clone(), |m| m.node.clone());
     for (i, part) in parts.iter().enumerate() {
-        // /proc is made up fresh each time it's looked at.
-        if i == 0 && *part == "proc" {
-            let fresh = procfs::build();
+        // /proc is made up fresh each time it's looked at. (A sandbox's table says where its own
+        // /proc is, if it has one, like any other mount.)
+        if i == 0 && *part == "proc" && !mounts.values().any(|m| m.fstype == "proc") {
+            let fresh = procfs::live();
             if parts.len() == 1 {
                 return Ok(fresh);
             }
@@ -615,10 +649,19 @@ fn lookup_depth(path: &str, follow: bool, depth: u32) -> Result<Arc<Node>, Errno
         if node.is_dir() && !node.allows(1) {
             return Err(EACCES);
         }
-        let next = node.child(part)?;
+        let mounted = if below_root { mounts.get(&(String::from("/") + &parts[..=i].join("/"))) } else { None };
+        let next = match mounted {
+            // A proc mounted somewhere (in a sandbox) is made up fresh too.
+            Some(m) => m.node.clone(),
+            None => node.child(part)?,
+        };
         let last = i + 1 == parts.len();
         if next.kind_of() == Type::Symlink && (!last || follow) {
             let target = next.readlink()?;
+            // A namespace's link, in /proc/<pid>/ns, leads to the namespace itself.
+            if let Some(id) = target.split_once(":[").and_then(|(_, rest)| rest.strip_suffix(']')).and_then(|n| n.parse::<u64>().ok()) {
+                return if last { Ok(Node::namespace(id)) } else { Err(ENOTDIR) };
+            }
             let here = String::from("/") + &parts[..i].join("/");
             // Inside a chroot, a link is followed as it would be from in there: an absolute
             // target starts at the root, and ".." stops at it.
@@ -631,7 +674,7 @@ fn lookup_depth(path: &str, follow: bool, depth: u32) -> Result<Arc<Node>, Errno
                 rest.push('/');
                 rest.push_str(p);
             }
-            return lookup_depth(&rest, follow, depth + 1);
+            return lookup_depth(mounts, &rest, follow, depth + 1);
         }
         node = next;
     }
@@ -684,12 +727,129 @@ pub fn uninstall(path: &str) {
     }
 }
 
-/// Where the disk is mounted, if one is (for /proc/mounts and statfs): the path, the file
-/// system, and the device it's on (vda, vda2...).
-pub static DISK_MOUNT: Once<(String, Arc<Ext2>, String)> = Once::new();
+/// Something mounted: what's there, and for /proc/mounts the device and file system.
+#[derive(Clone)]
+pub struct Mount {
+    pub node: Arc<Node>,
+    /// "/dev/vda2", or "tmpfs" and the like for the in-memory ones.
+    pub source: String,
+    pub fstype: &'static str,
+}
+
+/// What's mounted where, by absolute path (see `lookup_depth`). Changed by copying (mounting is
+/// rare), so a lookup only takes a reference to the table as it is.
+///
+/// The system has one; a sandbox (a process that called unshare(CLONE_NEWNS), and its children)
+/// has its own copy, which it can change without the rest of the system seeing: that's a mount
+/// namespace. Each process says which it uses (`proc::Sandbox::mounts`).
+pub struct MountTable {
+    table: Mutex<Arc<BTreeMap<String, Mount>>>,
+    /// After pivot_root(".", "."), the old root sits on top of the new one until it's unmounted
+    /// (bubblewrap does this). We keep only the new one; the unmount that follows is let through.
+    old_root_on_top: core::sync::atomic::AtomicBool,
+}
+
+impl MountTable {
+    fn new(table: Arc<BTreeMap<String, Mount>>) -> Arc<MountTable> {
+        Arc::new(MountTable { table: Mutex::new(table), old_root_on_top: core::sync::atomic::AtomicBool::new(false) })
+    }
+
+    /// A copy of this table, for a new mount namespace. The system's /proc, which isn't in its table
+    /// (it's at /proc whatever is mounted), is in the copy, so it moves with pivot_root like the rest.
+    pub fn copy(&self) -> Arc<MountTable> {
+        let mut table = self.table.lock().clone();
+        if !table.values().any(|m| m.fstype == "proc") {
+            Arc::make_mut(&mut table).insert(String::from("/proc"), Mount { node: procfs::live(), source: String::from("proc"), fstype: "proc" });
+        }
+        MountTable::new(table)
+    }
+}
+
+static SYSTEM_MOUNTS: Once<Arc<MountTable>> = Once::new();
+
+/// The system's mount table.
+pub fn system_mounts() -> &'static Arc<MountTable> {
+    SYSTEM_MOUNTS.call_once(|| MountTable::new(Arc::new(BTreeMap::new())))
+}
+
+/// The mount table the running process uses (the system's at boot).
+pub fn current_mounts() -> Arc<MountTable> {
+    crate::proc::current_mount_table().unwrap_or_else(|| system_mounts().clone())
+}
+
+/// The mount table as it is now, as the running process sees it.
+pub fn mounts() -> Arc<BTreeMap<String, Mount>> {
+    current_mounts().table.lock().clone()
+}
+
+/// The mount table a process sees.
+pub fn mounts_of(p: &crate::proc::Process) -> Arc<BTreeMap<String, Mount>> {
+    p.sandbox.mounts.as_ref().unwrap_or_else(|| system_mounts()).table.lock().clone()
+}
+
+/// Changes the running process's mount table.
+fn change_mounts<T>(f: impl FnOnce(&mut BTreeMap<String, Mount>) -> T) -> T {
+    let mounts = current_mounts();
+    let mut table = mounts.table.lock();
+    f(Arc::make_mut(&mut table))
+}
+
+/// Changes the system's mount table, whoever is running (at boot, and for disks).
+fn change_system_mounts<T>(f: impl FnOnce(&mut BTreeMap<String, Mount>) -> T) -> T {
+    let mut table = system_mounts().table.lock();
+    f(Arc::make_mut(&mut table))
+}
+
+/// Whether the running process has a mount table of its own (is in a mount namespace).
+pub fn in_mount_namespace() -> bool {
+    crate::proc::current_mount_table().is_some()
+}
+
+/// What stays in memory when `/` is on a disk, and the file system /proc/mounts calls it.
+const MEMORY_MOUNTS: [(&str, &str); 5] = [("/dev", "devtmpfs"), ("/sys", "sysfs"), ("/tmp", "tmpfs"), ("/run", "tmpfs"), ("/boot", "tmpfs")];
+
+fn ext2_mount(path: &str, fs: Arc<Ext2>, device: &str) {
+    let node = Node::ext2(fs, ext2::ROOT_INO);
+    let mount = Mount { node, source: alloc::format!("/dev/{device}"), fstype: "ext2" };
+    if in_mount_namespace() { change_mounts(|m| m.insert(path.to_string(), mount)) } else { change_system_mounts(|m| m.insert(path.to_string(), mount)) };
+    crate::log!("ext2 on {device} mounted at {path}");
+}
+
+/// Is `/` on a disk?
+pub fn root_on_disk() -> bool {
+    mounts().contains_key("/")
+}
+
+/// Mounts the partition named "Kite system" (what the installer makes) as `/`, keeping /dev,
+/// /sys, /tmp, /run and /boot in memory and making their folders on the disk if they aren't there
+/// yet (so a listing of `/` shows them). None if no disk has one. Says which device it was.
+pub fn mount_root() -> Option<Result<String, String>> {
+    let (disk, number, first) = (0..crate::drivers::virtio_blk::count())
+        .find_map(|disk| gpt::find(disk, "Kite system").map(|(number, first)| (disk, number, first)))?;
+    let device = alloc::format!("{}{}", crate::drivers::virtio_blk::name(disk), number);
+    let fs = match Ext2::mount(ext2::Place { disk, base: first * 512 }) {
+        Ok(fs) => fs,
+        Err(why) => return Some(Err(why.to_string())),
+    };
+    let top = Node::ext2(fs.clone(), ext2::ROOT_INO);
+    for (path, fstype) in MEMORY_MOUNTS.iter().copied().chain([("/proc", "proc")]) {
+        if top.child(&path[1..]).is_err() {
+            let _ = top.create(&path[1..], New::Dir(if path == "/tmp" { 0o1777 } else { 0o755 }));
+        }
+        if fstype != "proc" {
+            let node = mkdir_p(path);
+            if path == "/tmp" {
+                *node.mode.lock() = 0o1777;
+            }
+            change_system_mounts(|m| m.insert(path.to_string(), Mount { node, source: fstype.to_string(), fstype }));
+        }
+    }
+    ext2_mount("/", fs, &device);
+    Some(Ok(device))
+}
 
 /// Mounts an ext2 file system at `path`, if there's one (None when there are no disks):
-/// the partition named "Kite home" on a GPT disk (what the installer makes), or else a
+/// the partition named "Kite home" on a GPT disk (what the installer used to make), or else a
 /// disk that's ext2 as a whole (what build.sh makes). Programs' files there survive a reboot.
 /// Says where it found it.
 pub fn mount_disk(path: &str) -> Option<Result<String, String>> {
@@ -713,9 +873,7 @@ pub fn mount_disk(path: &str) -> Option<Result<String, String>> {
     for (at, name) in places {
         match Ext2::mount(at) {
             Ok(fs) => {
-                install(path, Node::ext2(fs.clone(), ext2::ROOT_INO));
-                DISK_MOUNT.call_once(|| (path.to_string(), fs, name.clone()));
-                crate::log!("ext2 on {name} mounted at {path}");
+                ext2_mount(path, fs, &name);
                 return Some(Ok(name));
             }
             Err(e) => why = e,
@@ -723,6 +881,264 @@ pub fn mount_disk(path: &str) -> Option<Result<String, String>> {
     }
     crate::log!("disk not mounted: {why}");
     Some(Err(why.to_string()))
+}
+
+/// mount(2): `source` ("/dev/vdb2", a partition, or "/dev/vdb", a whole disk) as `fstype` ("ext2",
+/// or "tmpfs" for a new empty folder in memory) at the folder `path`.
+pub fn mount(source: &str, path: &str, fstype: &str) -> Result<(), Errno> {
+    if !lookup(path, true)?.is_dir() {
+        return Err(ENOTDIR);
+    }
+    let mounts = mounts();
+    // In a sandbox, mounting over what's there is how it's built (tmpfs on /tmp, and the like).
+    if mounts.contains_key(path) && !in_mount_namespace() {
+        return Err(EBUSY);
+    }
+    let special = |node: Arc<Node>, fstype: &'static str| {
+        change_mounts(|m| m.insert(path.to_string(), Mount { node, source: source.to_string(), fstype }));
+        Ok(())
+    };
+    match fstype {
+        // These are the system's own, seen from a sandbox: /proc made up fresh for whoever looks,
+        // the terminals' folder, /sys, and an empty folder for POSIX message queues (there are none).
+        "proc" => special(procfs::live(), "proc"),
+        "devpts" => special(lookup_system("/dev/pts")?, "devpts"),
+        "sysfs" => special(lookup_system("/sys")?, "sysfs"),
+        "mqueue" => special(Node::dir(), "mqueue"),
+        "tmpfs" => {
+            // Its owner is whoever mounted it (as for a sandbox's tmpfs on Linux).
+            let node = Node::dir();
+            let creds = crate::proc::current().creds;
+            let _ = node.set_owner(creds.euid, creds.egid);
+            change_mounts(|m| m.insert(path.to_string(), Mount { node, source: source.to_string(), fstype: "tmpfs" }));
+            Ok(())
+        }
+        "ext2" => {
+            // Two mounts of one file system would each keep their own idea of what's free.
+            if mounts.values().any(|m| m.source == source) {
+                return Err(EBUSY);
+            }
+            let name = source.strip_prefix("/dev/").ok_or(ENOTBLK)?;
+            let disk = (0..crate::drivers::virtio_blk::count())
+                .find(|&d| name.starts_with(crate::drivers::virtio_blk::name(d).as_str()))
+                .ok_or(ENXIO)?;
+            let base = match &name[3..] {
+                "" => 0,
+                number => {
+                    let number: usize = number.parse().map_err(|_| ENXIO)?;
+                    gpt::first_sector(disk, number).ok_or(ENXIO)? * 512
+                }
+            };
+            let fs = Ext2::mount(ext2::Place { disk, base }).map_err(|_| EINVAL)?;
+            ext2_mount(path, fs, name);
+            Ok(())
+        }
+        _ => Err(ENODEV),
+    }
+}
+
+/// A bind mount: what's at `source` (a folder or a file) appears at `path` too; with `recursive`,
+/// so does everything mounted inside it. (Only in a sandbox: that's what they're for here.)
+pub fn bind(source: &str, path: &str, recursive: bool) -> Result<(), Errno> {
+    let node = lookup(source, true)?;
+    let target = lookup(path, true)?;
+    if node.is_dir() != target.is_dir() {
+        return Err(if node.is_dir() { ENOTDIR } else { EISDIR });
+    }
+    let source = normalize("/", source);
+    let path = normalize("/", path);
+    change_mounts(|m| {
+        let inside: Vec<(String, Mount)> = if recursive {
+            let prefix = if source == "/" { String::from("/") } else { source.clone() + "/" };
+            m.iter().filter(|(k, _)| k.starts_with(&prefix) && **k != source).map(|(k, v)| (k.clone(), v.clone())).collect()
+        } else {
+            Vec::new()
+        };
+        let source_name = m.get(&source).map_or_else(|| source.clone(), |s| s.source.clone());
+        m.insert(path.clone(), Mount { node, source: source_name, fstype: "bind" });
+        for (k, v) in inside {
+            let rest = if source == "/" { &k[..] } else { &k[source.len()..] };
+            let at = if path == "/" { rest.to_string() } else { path.clone() + rest };
+            m.insert(at, v);
+        }
+    });
+    Ok(())
+}
+
+/// pivot_root(2), in a sandbox: `new_root` (a mount point) becomes `/`, and the old root goes to
+/// `put_old`, which is inside it. With put_old the same as new_root, the old root would sit on top
+/// of the new one until unmounted; it's left out, and the unmount that follows is let through.
+pub fn pivot_root(new_root: &str, put_old: &str) -> Result<(), Errno> {
+    if !in_mount_namespace() {
+        return Err(EPERM); // the system's own root stays put
+    }
+    let new_root = normalize("/", new_root);
+    let put_old = normalize("/", put_old);
+    if !lookup(&new_root, true)?.is_dir() || !lookup(&put_old, true)?.is_dir() {
+        return Err(ENOTDIR);
+    }
+    let under = |k: &str, top: &str| top == "/" || k == top || k.starts_with(&(String::from(top) + "/"));
+    if !under(&put_old, &new_root) || new_root == "/" {
+        return Err(EINVAL);
+    }
+    let table = current_mounts();
+    let mut current = table.table.lock();
+    if !current.contains_key(&new_root) {
+        return Err(EINVAL); // as on Linux: it has to be a mount point
+    }
+    let strip = |k: &str, top: &str| -> String { if k == top { String::from("/") } else { String::from(&k[top.len()..]) } };
+    let mut next: BTreeMap<String, Mount> = BTreeMap::new();
+    for (k, m) in current.iter() {
+        if is_detached(k) {
+            next.insert(k.clone(), m.clone());
+        } else if under(k, &new_root) {
+            next.insert(strip(k, &new_root), m.clone());
+        }
+    }
+    if put_old == new_root {
+        table.old_root_on_top.store(true, Ordering::Relaxed);
+    } else {
+        let old_at = strip(&put_old, &new_root);
+        let old_root = current.get("/").map_or_else(|| Mount { node: root().clone(), source: String::from("rootfs"), fstype: "rootfs" }, |m| m.clone());
+        next.insert(old_at.clone(), old_root);
+        for (k, m) in current.iter() {
+            if k != "/" && !under(k, &new_root) && !is_detached(k) {
+                next.insert(old_at.clone() + k, m.clone());
+            }
+        }
+    }
+    *current = Arc::new(next);
+    drop(current);
+    // What its processes have open, and where they are, moves with it: a path inside the new root
+    // loses that part, one outside it is now under put_old (or, with put_old the same, is the old
+    // root's, which stays at its old path until it's unmounted).
+    let old_at = if put_old == new_root { None } else { Some(strip(&put_old, &new_root)) };
+    let moved = |path: &str| -> String {
+        if !path.starts_with('/') || is_detached(path) {
+            return String::from(path); // a pipe or socket, not a path; or somewhere detached
+        }
+        if under(path, &new_root) {
+            strip(path, &new_root)
+        } else {
+            match &old_at {
+                Some(at) if path == "/" => at.clone(),
+                Some(at) => at.clone() + path,
+                None => String::from(path),
+            }
+        }
+    };
+    // (A root or working directory that was the old root becomes the new one, as on Linux.)
+    move_paths(&table, |path, is_place| if is_place && path == "/" { String::from("/") } else { moved(path) });
+    Ok(())
+}
+
+/// Changes the paths the processes using `table` have open, and their working and root
+/// directories (`is_place`), with `moved`.
+fn move_paths(table: &Arc<MountTable>, mut moved: impl FnMut(&str, bool) -> String) {
+    let mut seen: Vec<*const ()> = Vec::new();
+    for p in crate::proc::all() {
+        if !p.sandbox.mounts.as_ref().is_some_and(|t| Arc::ptr_eq(t, table)) {
+            continue;
+        }
+        let files = p.files();
+        let key = files as *const _ as *const ();
+        if seen.contains(&key) {
+            continue; // threads share one
+        }
+        seen.push(key);
+        files.cwd = moved(&files.cwd, true);
+        files.root = moved(&files.root, true);
+        for (_, file) in files.fds.iter() {
+            file.set_path(moved(&file.path(), false));
+        }
+    }
+}
+
+/// Is this where a detached mount is kept (see `unmount_with`)? No path a program gives can be.
+pub fn is_detached(path: &str) -> bool {
+    path.starts_with("/\0")
+}
+
+static DETACHED: AtomicU64 = AtomicU64::new(1);
+
+/// umount2(2): takes away what's mounted at `path` (but never `/` or what stays in memory). With
+/// `detach` (MNT_DETACH), everything mounted inside it goes too.
+///
+/// In a sandbox, what's detached stays usable through what was open in it, as on Linux
+/// (bubblewrap keeps /proc open across unmounting the old root): if anything is, the mounts move
+/// to a name no path can spell ("/\0detached-N"), and what was open moves with them.
+pub fn unmount_with(path: &str, detach: bool) -> Result<(), Errno> {
+    if in_mount_namespace() {
+        let table = current_mounts();
+        if path == "/" && table.old_root_on_top.swap(false, Ordering::Relaxed) {
+            return Ok(()); // the old root, after pivot_root(".", "."): already gone
+        }
+        let prefix = String::from(path) + "/";
+        let gone: Vec<(String, Mount)> = change_mounts(|mounts| {
+            if path == "/" || !mounts.contains_key(path) {
+                return Err(EINVAL);
+            }
+            let mut gone = alloc::vec![(String::from(path), mounts.remove(path).unwrap())];
+            if detach {
+                let inside: Vec<String> = mounts.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
+                for k in inside {
+                    let m = mounts.remove(&k).unwrap();
+                    gone.push((k, m));
+                }
+            }
+            Ok(gone)
+        })?;
+        if !detach {
+            return Ok(());
+        }
+        let inside = |p: &str| p == path || p.starts_with(&prefix);
+        let mut in_use = false;
+        move_paths(&table, |p, _| {
+            in_use |= inside(p);
+            String::from(p)
+        });
+        if in_use {
+            let hidden = alloc::format!("/\0detached-{}", DETACHED.fetch_add(1, Ordering::Relaxed));
+            let rename = |p: &str| hidden.clone() + &p[path.len()..];
+            change_mounts(|mounts| {
+                for (k, m) in gone {
+                    mounts.insert(rename(&k), m);
+                }
+            });
+            move_paths(&table, |p, _| if inside(p) { rename(p) } else { String::from(p) });
+        }
+        return Ok(());
+    }
+    unmount(path)
+}
+
+/// umount2(2): takes away what's mounted at `path` (but never `/` or what stays in memory).
+pub fn unmount(path: &str) -> Result<(), Errno> {
+    change_mounts(|mounts| {
+        let protected = path == "/" || (mounts.contains_key("/") && MEMORY_MOUNTS.iter().any(|(p, _)| *p == path));
+        match mounts.get(path) {
+            None => Err(EINVAL),
+            Some(_) if protected => Err(EBUSY),
+            Some(mount) => {
+                if let Kind::Ext2(fs, _) = &mount.node.kind {
+                    fs.leave();
+                }
+                mounts.remove(path);
+                Ok(())
+            }
+        }
+    })
+}
+
+/// Before restarting or switching off: the disks are left in order, so the next start needn't
+/// check them.
+pub fn leave_disks() {
+    let system = system_mounts().table.lock().clone();
+    for mount in system.values() {
+        if let Kind::Ext2(fs, _) = &mount.node.kind {
+            fs.leave();
+        }
+    }
 }
 
 /// Makes /dev/vda, /dev/vdb... for the disks found (root's to read and write).
@@ -746,6 +1162,7 @@ pub fn init_devices() {
         ("ptmx", Device::Ptmx, 0o666),
         ("null", Device::Null, 0o666),
         ("zero", Device::Zero, 0o666),
+        ("full", Device::Full, 0o666),
         ("random", Device::Random, 0o666),
         ("urandom", Device::Random, 0o666),
         ("window", Device::Window, 0o666),

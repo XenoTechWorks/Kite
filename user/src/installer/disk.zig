@@ -1,5 +1,5 @@
 //! Disks for the installer: which there are (/dev/vda, /dev/vdb...), how big, which one holds
-//! /root right now (never a target), and writing whole sectors at a byte offset.
+//! this system right now (never a target), and writing whole sectors at a byte offset.
 
 const std = @import("std");
 const sys = @import("../lib/sys.zig");
@@ -49,6 +49,20 @@ pub const Disk = struct {
         }
     }
 
+    /// Reads `buf.len` bytes at byte `at` (both whole sectors).
+    pub fn read(d: Disk, at: u64, buf: []u8) error{Io}!void {
+        var done: usize = 0;
+        while (done < buf.len) {
+            switch (sys.check(sys.syscall4(17, @bitCast(@as(isize, d.fd)), @intFromPtr(buf[done..].ptr), buf.len - done, at + done))) { // pread64
+                .ok => |n| {
+                    if (n == 0) return error.Io;
+                    done += n;
+                },
+                .err => |e| if (e != sys.EINTR) return error.Io,
+            }
+        }
+    }
+
     /// Writes zeros over `len` bytes from `at` (both whole sectors).
     pub fn zero(d: Disk, at: u64, len: u64) error{Io}!void {
         const zeros: [64 * 1024]u8 = @splat(0);
@@ -63,7 +77,7 @@ pub const Disk = struct {
 
 pub const Info = struct { name: [4]u8, size: u64, in_use: bool };
 
-/// The disks there are (up to 8), and whether each holds /root right now.
+/// The disks there are (up to 8), and whether each holds this system right now.
 pub fn list(out: []Info) usize {
     var mounted_buf: [16]u8 = undefined;
     const mounted = mountedDisk(&mounted_buf);
@@ -80,7 +94,8 @@ pub fn list(out: []Info) usize {
     return n;
 }
 
-/// The disk /root is on ("vda"), from /proc/mounts ("/dev/vda2 /root ext2 ...").
+/// The disk this system is on ("vda"), from /proc/mounts: the one holding / on an installed
+/// system ("/dev/vda2 / ext2 ..."), or /root on the ISO ("/dev/vda2 /root ext2 ...").
 pub fn mountedDisk(buf: []u8) ?[]const u8 {
     const data = file.read("/proc/mounts") catch return null;
     defer std.heap.page_allocator.free(data);
@@ -89,7 +104,7 @@ pub fn mountedDisk(buf: []u8) ?[]const u8 {
         var words = std.mem.tokenizeScalar(u8, line, ' ');
         const dev = words.next() orelse continue;
         const at = words.next() orelse continue;
-        if (!std.mem.eql(u8, at, "/root") or !std.mem.startsWith(u8, dev, "/dev/vd") or dev.len < 8) continue;
+        if (!(std.mem.eql(u8, at, "/") or std.mem.eql(u8, at, "/root")) or !std.mem.startsWith(u8, dev, "/dev/vd") or dev.len < 8) continue;
         const name = dev[5..8];
         const n = @min(name.len, buf.len);
         @memcpy(buf[0..n], name[0..n]);

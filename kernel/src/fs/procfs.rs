@@ -98,13 +98,78 @@ fn stat() -> String {
     format!("{cpus}intr 0\nctxt 0\nbtime {boot}\nprocesses {count}\nprocs_running 1\nprocs_blocked 0\n")
 }
 
-const MOUNTS: &str = "rootfs / tmpfs rw 0 0\nproc /proc proc rw,nosuid,nodev,noexec 0 0\n\
-                      sysfs /sys sysfs rw,nosuid,nodev,noexec 0 0\ndevtmpfs /dev devtmpfs rw 0 0\n";
+/// What's mounted, as (source, path, file system type): `/` first, then /proc, then the rest by
+/// path (a folder before what's in it).
+fn mount_list(table: &BTreeMap<String, super::Mount>) -> Vec<(String, String, &'static str)> {
+    let mut list = alloc::vec![match table.get("/") {
+        Some(m) => (m.source.clone(), String::from("/"), m.fstype),
+        None => (String::from("rootfs"), String::from("/"), "tmpfs"),
+    }];
+    if !table.values().any(|m| m.fstype == "proc") {
+        list.push((String::from("proc"), String::from("/proc"), "proc"));
+    }
+    if !table.contains_key("/") {
+        // The in-memory root holds these itself.
+        list.push((String::from("sysfs"), String::from("/sys"), "sysfs"));
+        list.push((String::from("devtmpfs"), String::from("/dev"), "devtmpfs"));
+    }
+    for (path, m) in table.iter().filter(|(path, _)| *path != "/" && !super::is_detached(path)) {
+        list.push((m.source.clone(), path.clone(), m.fstype));
+    }
+    list
+}
 
-fn mounts() -> String {
-    let mut s = String::from(MOUNTS);
-    if let Some((path, _, device)) = super::DISK_MOUNT.get() {
-        s += &format!("/dev/{device} {path} ext2 rw,relatime 0 0\n");
+fn mount_options(fstype: &str) -> &'static str {
+    match fstype {
+        "ext2" => "rw,relatime",
+        "proc" | "sysfs" => "rw,nosuid,nodev,noexec",
+        _ => "rw",
+    }
+}
+
+/// Spaces and the like in a path, as the kernel writes them in mount lists ("\040").
+fn escape(path: &str) -> String {
+    let mut out = String::new();
+    for c in path.chars() {
+        match c {
+            ' ' | '\t' | '\n' | '\\' => out += &format!("\\{:03o}", c as u32),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// /proc/mounts.
+fn mounts(table: &BTreeMap<String, super::Mount>) -> String {
+    let mut s = String::new();
+    for (source, path, fstype) in mount_list(table) {
+        s += &format!("{} {} {fstype} {} 0 0\n", escape(&source), escape(&path), mount_options(fstype));
+    }
+    s
+}
+
+/// /proc/<pid>/mountinfo: each mount with a number, the number of the one it's inside, and more
+/// (what bubblewrap reads to find the mounts inside one it makes read-only).
+fn mountinfo(table: &BTreeMap<String, super::Mount>) -> String {
+    let list = mount_list(table);
+    let inside = |path: &str, top: &str| top == "/" || path.starts_with(&(String::from(top) + "/"));
+    let mut s = String::new();
+    for (i, (source, path, fstype)) in list.iter().enumerate() {
+        let parent = list
+            .iter()
+            .enumerate()
+            .filter(|(j, (_, top, _))| *j != i && path != "/" && inside(path, top))
+            .max_by_key(|(_, (_, top, _))| top.len())
+            .map_or(1, |(j, _)| 21 + j);
+        s += &format!(
+            "{} {parent} 0:{} / {} {} - {fstype} {} {}\n",
+            21 + i,
+            30 + i,
+            escape(path),
+            mount_options(fstype),
+            escape(source),
+            mount_options(fstype)
+        );
     }
     s
 }
@@ -185,7 +250,10 @@ fn thread_dir(p: &proc::Process) -> Arc<Node> {
     );
     let fds = p
         .files().fds.iter()
-        .map(|(n, file)| (n.to_string(), if file.path.starts_with('/') { path_link(&file.path) } else { link(file.path.clone()) }))
+        .map(|(n, file)| {
+            let path = file.path();
+            (n.to_string(), if path.starts_with('/') { path_link(&path) } else { link(path) })
+        })
         .collect();
     dir(alloc::vec![
         ("stat".into(), file(stat)),
@@ -201,15 +269,71 @@ fn thread_dir(p: &proc::Process) -> Arc<Node> {
             let _ = mem.set_owner(p.creds.euid, p.creds.egid);
             mem
         }),
-        ("mounts".into(), file(mounts())),
+        ("mounts".into(), file(mounts(&super::mounts_of(p)))),
+        ("mountinfo".into(), file(mountinfo(&super::mounts_of(p)))),
         ("exe".into(), path_link(&p.exe)),
         ("cwd".into(), path_link(&p.files().cwd)),
         ("root".into(), path_link(&p.files().root)),
         ("fd".into(), dir(fds)),
+        // Its user namespace's id maps: each id is itself (Kite keeps no others), and a sandbox
+        // may write its own (bubblewrap writes "uid uid 1"), which changes nothing.
+        ("uid_map".into(), own_file(p, "         0          0 4294967295\n")),
+        ("gid_map".into(), own_file(p, "         0          0 4294967295\n")),
+        ("setgroups".into(), own_file(p, "allow\n")),
+        ("ns".into(), namespaces(p)),
     ])
 }
 
+/// A file of the process's own user that it may write (and the write is forgotten).
+fn own_file(p: &proc::Process, text: &str) -> Arc<Node> {
+    let node = Node::file(text.into(), 0o644);
+    let _ = node.set_owner(p.creds.euid, p.creds.egid);
+    node
+}
+
+/// /proc/<pid>/ns: a link per namespace, named after it, as Linux has ("mnt:[4026531841]"). Two
+/// processes in the same one have the same; a sandbox's mount namespace is its own.
+fn namespaces(p: &proc::Process) -> Arc<Node> {
+    const SYSTEM: u64 = 4026531835;
+    let mnt = p.sandbox.mounts.as_ref().map_or(SYSTEM + 5, |t| SYSTEM + 0x1000 + (Arc::as_ptr(t) as u64 >> 4 & 0xff_ffff));
+    let user = if p.sandbox.userns { SYSTEM + 0x2000 + p.tgid as u64 } else { SYSTEM + 2 };
+    dir(["cgroup", "ipc", "mnt", "net", "pid", "pid_for_children", "time", "time_for_children", "user", "uts"]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let id = match *name {
+                "mnt" => mnt,
+                "user" => user,
+                _ => SYSTEM + 10 + i as u64,
+            };
+            let kind = name.trim_end_matches("_for_children");
+            (String::from(*name), link(format!("{kind}:[{id}]")))
+        })
+        .collect())
+}
+
 /// The whole /proc tree as it is right now.
+/// A random (version 4) UUID, as Linux writes them.
+fn uuid() -> String {
+    let mut b = [0u8; 16];
+    crate::sys::misc::fill_random(&mut b);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}\n", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+}
+
+/// This boot's id: a UUID made once (OSTree, so Flatpak, keeps it with what it caches).
+fn boot_id() -> String {
+    static ID: spin::Once<String> = spin::Once::new();
+    ID.call_once(uuid).clone()
+}
+
+/// /proc, as a folder whose contents are made up each time they're looked at.
+pub fn live() -> Arc<Node> {
+    Node::new(Kind::ProcRoot, 0o555)
+}
+
 pub fn build() -> Arc<Node> {
     let mut entries: Vec<(String, Arc<Node>)> = alloc::vec![
         ("meminfo".into(), file(meminfo())),
@@ -218,7 +342,7 @@ pub fn build() -> Arc<Node> {
         ("stat".into(), file(stat())),
         ("loadavg".into(), file(format!("0.00 0.00 0.00 1/{} 0\n", proc::all().count()))),
         ("version".into(), file(format!("Linux version 6.12.0-kite (Kite {}) #1\n", crate::VERSION))),
-        ("mounts".into(), file(mounts())),
+        ("mounts".into(), file(mounts(&super::mounts()))),
         ("swaps".into(), file("Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n")),
         ("filesystems".into(), file("nodev\ttmpfs\nnodev\tproc\nnodev\tsysfs\nnodev\tdevtmpfs\n")),
         ("cmdline".into(), file(format!("{}\n", crate::boot::cmdline()))),
@@ -231,8 +355,22 @@ pub fn build() -> Arc<Node> {
                         ("hostname".into(), file("kite\n")),
                         ("ostype".into(), file("Linux\n")),
                         ("osrelease".into(), file("6.12.0-kite\n")),
+                        // The ids a sandbox's files show for owners it has no id for (nobody).
+                        ("overflowuid".into(), file("65534\n")),
+                        ("overflowgid".into(), file("65534\n")),
+                        ("unprivileged_userns_clone".into(), file("1\n")),
+                        (
+                            "random".into(),
+                            dir(alloc::vec![
+                                ("boot_id".into(), file(boot_id())),
+                                ("uuid".into(), file(uuid())),
+                                ("entropy_avail".into(), file("256\n")),
+                                ("poolsize".into(), file("256\n")),
+                            ])
+                        ),
                     ])
                 ),
+                ("user".into(), dir(alloc::vec![("max_user_namespaces".into(), file("15000\n")), ("max_mnt_namespaces".into(), file("15000\n"))])),
                 (
                     "vm".into(),
                     dir(alloc::vec![("overcommit_memory".into(), file("0\n")), ("nr_hugepages".into(), file("0\n"))])

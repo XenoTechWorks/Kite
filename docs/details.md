@@ -17,9 +17,13 @@ it, see the [README](../README.md).
 - Programs: static Linux binaries, static-PIE, and **dynamically linked** ones through their own
   `ld-linux-x86-64.so.2` and `libc.so.6`. `#!` scripts too.
 - Files: a VFS layer like Linux's, with an in-memory file system (like tmpfs) filled from a
-  Linux-style initramfs (`cpio`), **ext2 on a virtio disk** (read and write, mounted at `/root`, so
-  your home folder survives reboots), `/dev/null`, `/dev/zero`, `/dev/urandom`, `/dev/tty` and pipes.
-  The disk is made by the real `mkfs.ext2`, and Linux's `e2fsck` checks it stays consistent.
+  Linux-style initramfs (`cpio`), **ext2 on a virtio disk** (read and write: the whole of `/` on an
+  installed system, `/root` when the ISO finds a disk, so your files survive reboots), `mount` and
+  `umount`, `/dev/null`, `/dev/zero`, `/dev/urandom`, `/dev/tty` and pipes.
+  The disk is made by the real `mkfs.ext2`, and Linux's `e2fsck` checks it stays consistent. A disk
+  that wasn't unmounted (the power went) is checked and mended when it's mounted next
+  (`Inner::mend` in `kernel/src/fs/ext2.rs`): the free-space records and link counts are made to
+  agree with the files, and half-made files without a name go.
 - Terminals: Linux's line discipline (editing, echo, Ctrl+C/D/U/W, raw mode via `termios`) on the
   screen and on the serial port, and pseudo-terminals for programs that run others (see The
   command line). The screen understands the usual escape codes, 16 colors and line drawing.
@@ -264,7 +268,7 @@ chocolate-doom                # it's in /usr/games, on the PATH
 pkg remove chocolate-doom
 ```
 
-They're unpacked into Software's store on the disk (`/root/.local/software/NAME`), so they're
+They're unpacked into Software's store on the disk (`/var/lib/software/NAME`), so they're
 still there after a restart, and linked into place. What the system has itself is never fetched:
 its C library, our SDL 2 (so SDL programs draw on `/dev/window` and play through `/dev/dsp`), and
 Debian's own tools; a package's libraries are linked into `/usr/lib` only when nothing of that
@@ -281,7 +285,9 @@ too big for the boot image). Codex needs `OPENAI_API_KEY`, opencode one of its p
 ## Accounts
 
 The computer starts at a login screen (`user/src/greeter.zig`). Out of the box there's only root,
-without a password, so Log In is all it takes; add people and passwords in Settings ("Add
+without a password: started from the ISO, the screen then asks whether to **Try Kite** (the desktop,
+as root) or **Install Kite** (the installer's window, over it), and `tests/welcome.py` checks that.
+With an account or a password it's a login screen; add people and passwords in Settings ("Add
 someone", "Your password"), or on the command line:
 
 ```sh
@@ -290,11 +296,19 @@ passwd jax         # give them a password
 su jax             # become them
 whoami ; id        # who you are
 login              # ask for a name and password
+sudo pkg remove x  # one command as root, for administrators, with their own password
 ```
 
+Administrators are the members of the group `wheel` in `/etc/group`: the account the installer
+makes is one, and `useradd -G wheel NAME` makes another. An installed system's root is locked (no
+password opens it), so `sudo` is the way to root there, or in the desktop `admin PROGRAM`, which
+asks for the password in a window (`user/src/admin.zig`; it leaves the checking to sudo). Software
+installs through it, and Settings has **Unlock…** for the network, the name and people's accounts.
+
 An account without a password isn't offered at the login screen, except root's. Accounts, passwords
-and homes (`/home` is on the disk too) last over restarts: the system's files are unpacked afresh at
-each start, so a copy is kept in `/root/.accounts`.
+and homes last over restarts. On an installed system `/etc` and `/home` are simply on the disk. On
+the ISO the system's files are unpacked afresh at each start, so a copy of the account files is
+kept in `/root/.accounts`, and `/home` is a link to `/root/home`.
 
 Somebody who logs in gets a desktop that runs as them, with a folder of its own in `/run/user`. The
 menu at the right of the panel has Lock (the login screen in front of everything until your password
@@ -330,7 +344,7 @@ The same layout as Linux:
   on Linux, if it tries to read the terminal). Scripts and `fresh -c` don't do job control, as
   other shells don't: what they run stays in their process group, with their terminal.
 - Commands are separate programs, like coreutils: `ls` (with `-l -a -1`, colors, columns), `cat`,
-  `echo`, `uname`, `mkdir -p`, `rm -r`, `touch`, `clear`.
+  `echo`, `uname`, `mkdir -p`, `rm -r`, `touch`, `cp [-r]`, `chmod` (octal modes), `clear`.
 
 They're written in Zig as ordinary Linux programs with no libc (`user/src`), so they also run on real
 Linux. That keeps them honest: if one works on Linux but not here, the kernel is wrong.
@@ -357,9 +371,9 @@ tmux attach                     # ...and this comes back to it
 
 ## Apps in windows
 
-Programs can open windows that float over the console, in frames after Windows Vista's Aero (a
-glassy header with smooth titles, and minimize, maximize and a red close button), with a soft
-shadow. Titles use Inter, rendered ahead of time into `kernel/src/title-font.bin` by
+Programs can open windows that float over the console, in frames like Lumen's (a flat
+title bar with the title in its middle, and round minimize, maximize and red close buttons), with a
+soft shadow. They take the colors chosen in Desktop Settings. Titles use Inter, rendered ahead of time into `kernel/src/title-font.bin` by
 `user/src/mkatlas.zig` (with the toolkit's TrueType renderer), so the kernel draws them without a
 font renderer of its own. Without a desktop the command line stays the whole screen,
 and windows sit on top of it; `lumen` starts the desktop (see Lumen, below).
@@ -456,24 +470,38 @@ still starts the ISO on computers without UEFI. It isn't signed: Secure Boot mus
 ## Installing on a disk
 
 `install` puts Kite on a disk so it starts without the ISO (with UEFI firmware): in a
-window ("Install Kite" in the Apps menu), or `install --list` and `install /dev/vdb` on the command line. The disk
+window ("Install Kite" on the ISO's first screen and in the Apps menu), or `install --list` and `install /dev/vdb` on the command line. The disk
 gets a GPT partition table with an EFI system partition (FAT32: Kite's bootloader, its
-configuration, the kernel and the boot archive, copied from the running system's /boot) and an
-ext2 partition named "Kite home", which becomes /root. It won't touch the disk /root is
-on. The GPT, FAT32 and ext2 are written by our own code (`user/src/installer/`), and
-`tests/install.py` checks them with sgdisk, e2fsck and mtools, then boots the disk alone with
-OVMF.
+configuration and the kernel) and an ext2 partition named "Kite system" holding every file of the
+system: the installer mounts it and copies the boot archive into it, entry by entry, with its
+permissions. It won't touch a disk the running system is using. The GPT, FAT32 and an empty ext2
+are written by our own code (`user/src/installer/`), the files through the kernel's ext2, and
+`tests/install.py` checks them with sgdisk, e2fsck, debugfs and mtools, then boots the disk alone
+with OVMF and checks that changes in `/etc` and `/root` outlast a restart.
 
-For that the kernel finds every virtio disk (`/dev/vda`, `/dev/vdb`..., read and written in whole
-sectors), mounts /root from a "Kite home" GPT partition when there is one (else a disk
-that's ext2 as a whole), and shows what the bootloader loaded as `/boot/kernel` and
-`/boot/initramfs.cpio`.
+On a disk that has Kite already the installer offers to **update** it (`install --update /dev/vdb`
+does the same). The new system's files take the old ones' places one by one, each written beside the
+old one and renamed over it. `/var/lib/kite/files` lists what the system came with, with checksums:
+a file in `/etc` or `/root` that isn't as listed was changed by somebody and stays, and files that
+the new system no longer has go. Homes, accounts and Software's store aren't in the archive, so
+nothing touches them. The kernel and the bootloader come last; cut short, doing it again finishes
+it. `tests/update.py` checks all that, with the power going halfway too.
+
+The installed system's bootloader loads no boot archive, and that's how the kernel tells it from
+the ISO: without one it mounts the "Kite system" partition as `/`, and keeps `/dev`, `/proc`,
+`/sys`, `/tmp`, `/run` and `/boot` in memory (`fs::mount_root`; what's mounted where is a table the
+path lookup checks, shown in `/proc/mounts`). With one, it unpacks it into memory as before and
+mounts /root from a "Kite home" GPT partition when there is one (what earlier installers made),
+else a disk that's ext2 as a whole. Either way it finds every virtio disk (`/dev/vda`,
+`/dev/vdb`..., read and written in whole sectors) and shows what the bootloader loaded as
+`/boot/kernel` (and `/boot/initramfs.cpio`, the installer's source). Root can `mount` an ext2
+partition (`/dev/vdb2`) or disk, or an empty tmpfs, anywhere, and `umount` it.
 
 ## Lumen (Wayland)
 
 Lumen is Kite's desktop, a Wayland compositor (`user/src/lumen/`, Zig): it starts when you log in.
 Programs that speak Wayland connect to it and show their windows: our own,
-and Linux's (it runs GTK 4 apps unchanged, drawing in software with `GSK_RENDERER=cairo`). To the
+and Linux's (GTK 3 and GTK 4 apps run unchanged: see GTK below). To the
 kernel it's one window under all others, with the *desktop* role (`WINDOW_ROLE`); it draws the
 others into it, and passes on the pointer and keyboard. (The login screen's window has the *lock*
 role, root's only: over everything, with the whole keyboard.) From the command line:
@@ -617,23 +645,141 @@ pkg remove neverball
 They're Ubuntu 24.04's own packages, unchanged. `software/build.py` (run by `build.sh`) downloads
 the .debs named in `software/packages.toml` (never installing them on the build machine), keeps
 their files, adds the libraries their programs need that the system doesn't have, and writes one
-`.tar.gz` per game into `out/software` with an index and icons. `run.sh` serves that folder on
-port 8086, which QEMU's network shows the guest as `10.0.2.2:8086` (`server=URL` in
-`/root/.config/software.conf` points elsewhere).
+`.tar.gz` per game into `out/software` with an index, icons, and the source package each came from
+(`sources.txt`). Off Ubuntu it does that inside one (`software/build-in-container.sh`), with podman
+or just a user namespace.
+
+Kite downloads them from GitHub: the files of the release called
+[software](https://github.com/XenoTechWorks/Kite/releases/tag/software), which the
+`software` workflow builds against the latest Kite ISO and puts there (`software/publish.sh`; it's
+started by hand, after a Kite release). They come over HTTPS (`user/src/lib/http.zig`: Zig's TLS
+client and the usual certificate authorities; a server that can't prove its name is refused, and so
+is a redirect from https to http), and a package whose SHA-256 isn't the index's is thrown away.
+So the computer's clock has to be about right: certificates have dates.
+
+When there's an `out/software`, `run.sh` serves it on port 8086 instead, which QEMU's network shows
+the guest as `10.0.2.2:8086`, and says so on the kernel's command line (`software=URL`). `server=URL`
+in `/root/.config/software.conf` beats both.
 
 A package can `depend` on another (the 3D games all depend on `mesa`, below): `pkg get` installs
 whatever's missing first, and `pkg remove` refuses to take away one that something else still
 needs.
 
-An installed package is unpacked onto the disk, into `/root/.local/software/NAME`, and the paths it
-names become symlinks into it (`/usr/games/nethack`, its folder in `/usr/lib/games`, ...). The root
-file system is rebuilt from the boot archive every boot, so init links them in again then. A file
+An installed package is unpacked onto the disk, into `/var/lib/software/NAME`, and the paths it
+names become symlinks into it (`/usr/games/nethack`, its folder in `/usr/lib/games`, ...). On an
+installed system all of that stays put. On the ISO the root file system is rebuilt from the boot
+archive every boot: there `/var/lib/software` is a link to `/root/.local/software` (on the disk),
+and init links the packages in again. A file
 two packages both have (ncurses, which neither the system nor most games bring) comes from
 whichever was installed first, and passes to the other when that one is removed.
 
 The SDL games draw through our SDL 2 (see Doom); there is no sound yet, so SDL's silent audio
 driver stands in and games that need audio to start still do. Steam doesn't run (it's 32-bit, and
 needs X11 underneath).
+
+### GTK
+
+GTK 3 and GTK 4 are both in the `gtk` package, side by side, as on any Linux distribution:
+apps built with GTK 3 (older ones, Budgie, Thunar, GIMP 2) load one, apps built with GTK 4 (newer
+ones) the other. It's Ubuntu's GTK, unchanged, with what Ubuntu's install scripts would have made
+(`software/gtk/build.sh`): the compiled settings schemas, the MIME database and image loaders' list
+(without them no SVG icon loads, and GTK 3 quits over the first), the icon caches, and the keyboard
+layouts (GTK builds a US keymap from them at start and crashes without). GTK 3 apps get the
+adw-gtk3 theme, so they look like GTK 4's Adwaita; both are dark, in Inter.
+
+```sh
+pkg get gtk gtk3-demo gtk4-demo    # the demos only add Apps-menu entries; GTK brings them
+gtk3-demo; gtk4-demo; gtk4-widget-factory
+```
+
+Lumen starts apps with `GDK_BACKEND=wayland` (there's no X11), `GSK_RENDERER=cairo` (drawing with
+the processor) and `NO_AT_BRIDGE=1` and `GTK_A11Y=none` (there's no accessibility bus, AT-SPI, on
+D-Bus yet); from the serial console, export them yourself. There's no settings portal either, so
+GTK reads its defaults from GSettings (the package's `50_kite.gschema.override`). `tests/gtk.py`
+installs it, opens both demos and checks they stay.
+
+### D-Bus, dconf and libpeas
+
+What GNOME-style desktops and apps (Budgie among them) are built on, each a package in Software:
+
+- `dbus`: Ubuntu's D-Bus 1.14. When it's installed, Lumen starts a session bus at login, at
+  `$XDG_RUNTIME_DIR/bus`, and gives apps `DBUS_SESSION_BUS_ADDRESS`; it ends with the session,
+  like everything Lumen starts. There's a system bus too, at `/run/dbus/system_bus_socket`, for
+  programs that serve the whole computer (Flatpak asks it about parental controls before running
+  an app): init starts it at boot, and installing `dbus` starts it at once. It starts as root and
+  becomes `messagebus` (uid 101, an account without a login). What D-Bus needs from the kernel:
+  file descriptors and `SO_PEERCRED` over Unix sockets, `capget` and `capset` (it drops root's
+  capabilities, which Kite answers but doesn't keep), and `/etc/machine-id`, which init makes at
+  boot when it's missing (random; on the ISO, new each boot).
+- `dconf`: where GSettings keeps what people change, `~/.config/dconf/user`, written by
+  `dconf-service`, which the bus starts when it's first asked for. With it come `dconf`, and GLib's
+  `gsettings`, `gdbus` and `gio`. Before anything is changed, a setting is its default (for GTK's,
+  the `gtk` package's).
+- `libpeas`: the plugin loader, versions 2 (Budgie 10.10's applets) and 1 (older apps).
+  `peas-check` loads a small C plugin through libpeas 2 (`software/libpeas/hello.c`) and says
+  whether it worked. Ubuntu 24.04's libpeas 2 is 2.0.1, which may be older than Budgie 10.10 wants.
+
+```sh
+pkg get dbus dconf libpeas         # then log out and in again, for the bus
+gsettings set org.gnome.desktop.interface font-name 'Inter 12'
+dconf dump /
+peas-check
+```
+
+`tests/dbus.py` installs them, logs in, and checks both buses (the system bus as `messagebus`, and
+again after a restart), a setting kept through dconf, the plugin, and that a GTK 4 app still opens.
+
+### Budgie's panel
+
+Budgie 10.10, the Wayland version of Budgie's desktop, is the `budgie` package: built from its
+release (`software/budgie/build.sh`), on libxfce4windowing 4.20 (Ubuntu 24.04's is older than
+Budgie needs), with GTK 3, D-Bus, dconf and libpeas from their packages. Lumen stays the
+compositor; `budgie-panel` is a panel inside it, through the layer-shell protocol (Lumen's own
+panel is at the top, Budgie's along the bottom):
+
+```sh
+pkg get budgie
+budgie-panel &       # from a terminal in Lumen
+```
+
+Its default layout comes up: the app menu, notifications, sound, the clock and power. What isn't
+there yet: services Budgie talks to but Kite doesn't have (UPower for the battery,
+AccountsService for the user menu, a notification server, a session manager) only cost their
+applets; the battery applet crashed the whole panel without UPower, which our
+`software/budgie/upower-missing.patch` fixes. Lumen doesn't have the workspace protocol either, so
+there's no workspace switcher. `budgie-daemon`, `budgie-desktop-settings` and the other programs
+are installed but not tried. `tests/budgie.py` installs it, starts the panel and checks it stays.
+
+### Flatpak and sandboxes
+
+The `flatpak` package is Flatpak 1.14 with bubblewrap, the sandbox it runs every app in, and
+xdg-dbus-proxy. With no network, `tests/flatpak.py` makes a tiny runtime and app with Flatpak's own
+tools, installs them from a local repository, and runs the app: it gets its own files at `/app`,
+its own `/proc`, a seccomp filter and no new privileges, and doesn't see the system's programs or
+the user's files. From Flathub (`flatpak remote-add flathub ...`) it's the same, but runtimes are
+hundreds of megabytes, and the apps they hold are untried.
+
+What the kernel has for it (`tests/sandbox.c`, run as `sandbox-test`, does each as an ordinary
+user, and also passes on Linux):
+
+- **Mount namespaces**: `unshare(CLONE_NEWNS)` or `clone` with it gives a process a copy of the
+  mount table that only it and its children use. In one, bind mounts (`MS_BIND`, `MS_REC`, of
+  folders and files), `tmpfs`, `proc`, `devpts` and `sysfs` can be mounted, `pivot_root` makes a
+  new root (bubblewrap's `pivot_root(".", ".")` included), and `umount2(MNT_DETACH)` takes a whole
+  tree away (what's still open in it stays usable, as on Linux). `/proc/<pid>/mountinfo` shows the
+  table. What's open moves along when `pivot_root` moves the mounts under it.
+- **User namespaces**: anyone may make one, and then mount in a namespace of their own. Ids aren't
+  mapped: writing `uid_map` is accepted and changes nothing, so inside, everyone is who they were.
+- **seccomp**: filters (classic BPF, as libseccomp makes them) decide every system call: let it
+  through, fail it with an error, or end the process. Children inherit them, past `exec`.
+  `PR_SET_NO_NEW_PRIVS` is kept too.
+- **Netlink**, just enough for bubblewrap to bring up the loopback device in a network namespace.
+
+What makes Kite's sandboxes weaker than Linux's, for now: read-only mounts aren't read-only (the
+flag is accepted, but files can be written if their permissions allow it, so an app can change its
+own runtime in a user installation), and PID, network, IPC, UTS and cgroup namespaces are accepted
+but not kept apart: a sandboxed app sees every process and shares the network. Flatpak's apps
+aren't in the Apps menu yet, and there are no portals (the file chooser and the like).
 
 ### OpenGL and Vulkan
 
@@ -763,8 +909,14 @@ python3 tests/login.py    # the login screen: passwords, lock, log out, restart,
 python3 tests/lumen.py    # the desktop: sound, the panel, apps opening in it
 python3 tests/boot.py     # the boot messages, the splash, the login screen, and turning that off
 python3 tests/install.py  # install onto a blank disk, check it from outside, boot it with UEFI
+python3 tests/installer_window.py # the same through the installer's window, step by step
+python3 tests/admin.py    # sudo and the desktop's password window: who may act as root
+python3 tests/powercut.py # the power going during writes, and the next start mending the disk
+python3 tests/update.py   # update an installed system: what stays, what's new, a power cut halfway
+python3 tests/welcome.py  # the ISO's first screen: Try Kite or Install Kite
 python3 tests/files.py    # the file explorer: new folder, copy and paste, delete, details, pictures
 python3 tests/smp.py      # 4 CPUs: started, counted, and four programs at once in the time of one
+python3 tests/download.py # HTTPS, certificates, redirects and checksums, against servers of its own
 python3 tests/software.py # pkg get, run, still there after a restart, remove (serves out/software)
 python3 tests/software_app.py # Software: Install, Play, and the Apps menu's column for it
 ```

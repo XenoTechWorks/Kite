@@ -29,7 +29,7 @@ def ovmf():
 
 class Machine:
     def __init__(self, disk=None, scratch_disk=True, forward=(), desktop=False, extra_disks=(), uefi_disk=None, smp=None,
-                 software=False, uefi=False, monitor=None):
+                 software=False, uefi=False, monitor=None, account=None):
         """disk: a disk image to attach (default: out/disk.img when it exists). With scratch_disk,
         a copy is used, so tests don't change the real one. forward: (host port, guest port) pairs,
         so something on this machine can connect to a server inside the guest. desktop: boot
@@ -40,7 +40,8 @@ class Machine:
         environment, else 2). software: serve out/software (software/build.py's packages) where
         the guest's Software looks for them, as run.sh does. uefi: start the ISO with UEFI firmware,
         so with Kite's bootloader instead of Limine. monitor: its size, (width, height); without,
-        QEMU's usual 1280x800."""
+        QEMU's usual 1280x800. account: (name, password) of an administrator to log in as on
+        the console, which asks on an installed system; commands then run as root, through sudo."""
         self.output = b""
         self._scratch = None
         self._server = serve_software() if software else None
@@ -66,8 +67,9 @@ class Machine:
                 "-qmp", f"unix:{self._monitor}-qmp,server,nowait"]
         if monitor:
             args += ["-vga", "none", "-device", "VGA,xres=%d,yres=%d,vgamem_mb=64" % monitor]
-        if not desktop:
-            args += ["-fw_cfg", "name=opt/kite/cmdline,string=text"]
+        words = ([] if desktop else ["text"]) + ([f"software=http://10.0.2.2:{SOFTWARE_PORT}/"] if software else [])
+        if words:
+            args += ["-fw_cfg", "name=opt/kite/cmdline,string=" + " ".join(words)]
         if disk:
             args += ["-drive", f"file={disk},if=none,id=home,format=raw",
                      "-device", "virtio-blk-pci,drive=home,disable-legacy=on"]
@@ -80,7 +82,33 @@ class Machine:
                  "-netdev", "user,id=n0" + "".join(f",hostfwd=tcp:127.0.0.1:{h}-:{g}" for h, g in forward),
                  "-device", "virtio-net-pci,netdev=n0,disable-legacy=on"]
         self.qemu = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        self._wait_for_prompt(120 if uefi_disk else 60)
+        if account:
+            self._log_in_console(*account)
+        else:
+            self._wait_for_prompt(120 if uefi_disk else 60)
+
+    def _expect(self, what, timeout, start=0):
+        """Waits until `what` has been printed (after `start`). Where the output ends then."""
+        deadline = time.time() + timeout
+        while what.encode() not in self.output[start:]:
+            if time.time() > deadline:
+                raise RuntimeError(f"never saw {what!r}:\n" + self.text()[-2000:])
+            self._read(0.2)
+        return len(self.output)
+
+    def _log_in_console(self, name, password):
+        at = self._expect("login: ", 120)
+        self.type(name + "\r")
+        at = self._expect("Password: ", 20, at)
+        self.type(password + "\r")
+        if not self._wait_for_prompt(20, at):
+            raise RuntimeError("couldn't log in:\n" + self.text()[-2000:])
+        at = len(self.output)
+        self.type("sudo fresh\r")
+        at = self._expect(f"Password for {name}: ", 20, at)
+        self.type(password + "\r")
+        if not self._wait_for_prompt(20, at) or self.run("cd /root; whoami") != "root":
+            raise RuntimeError("sudo didn't work:\n" + self.text()[-2000:])
 
     def _read(self, timeout):
         ready, _, _ = select.select([self.qemu.stdout], [], [], timeout)
@@ -204,7 +232,7 @@ class Machine:
         self.close()
 
 
-SOFTWARE_PORT = 8086  # lib/software.zig: the guest reaches it at 10.0.2.2 (QEMU's user network)
+SOFTWARE_PORT = 8086  # the guest reaches it at 10.0.2.2 (QEMU's user network)
 
 
 def serve_software():

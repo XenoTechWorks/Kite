@@ -5,6 +5,10 @@
 //! Its own window stays where it is, under Lumen's, so when Lumen ends (logging out) the login
 //! screen is simply there again; whatever the session left running is ended first.
 //!
+//! On the ISO, as long as there's only root without a password, there's nobody to log in as: the
+//! card asks instead whether to try Kite (Lumen, as root) or to install it (install.zig, in a window
+//! over this screen).
+//!
 //! While somebody is logged in it listens to Lumen (lumen/session.zig): to lock the screen, which
 //! puts this same screen over everything until their password is given, and to restart or switch
 //! off the computer, which takes root.
@@ -13,8 +17,10 @@ const std = @import("std");
 const rt = @import("lib/rt.zig");
 const gui = @import("lib/gui.zig");
 const accounts = @import("lib/accounts.zig");
+const file = @import("lib/file.zig");
 const lumenconf = @import("lib/lumenconf.zig");
 const power = @import("lib/power.zig");
+const tz = @import("lib/tz.zig");
 const os = @import("lib/wayland/os.zig");
 const wallpaper = @import("lumen/wallpaper.zig");
 const glass = @import("lumen/glass.zig");
@@ -49,6 +55,8 @@ var people: []accounts.Account = people_buf[0..0];
 var chosen: usize = 0;
 var last_name: [32]u8 = undefined;
 var last_len: usize = 0;
+/// Started from the ISO, with nobody but root (and no password): offer to try or install.
+var welcoming = false;
 
 /// Reads the accounts again (there may be new ones), keeping the chosen one chosen. People come
 /// first, root last.
@@ -69,6 +77,7 @@ fn readPeople() void {
     for (people, 0..) |a, i| {
         if (std.mem.eql(u8, a.name, last_name[0..last_len])) chosen = i;
     }
+    welcoming = people.len == 1 and people[0].uid == 0 and accounts.lock(people[0].name) == .open and !file.rootOnDisk();
 }
 
 /// Remembers who is chosen, by name (the list may change).
@@ -108,8 +117,15 @@ const Screen = struct {
     /// Restart or shut down, clicked once: it happens on the second click.
     armed: Hit = .none,
     minute: i64 = -1,
+    /// Which of Try Kite and Install Kite Enter would press.
+    picked: Hit = .go,
 
-    const Hit = union(enum) { none, go, restart, off, person: usize };
+    const Hit = union(enum) { none, go, install, restart, off, person: usize };
+
+    /// Whether it asks "try or install?" instead of for a password.
+    fn welcomes(s: *const Screen) bool {
+        return welcoming and !s.locked;
+    }
 
     fn open(locked: bool) ?Screen {
         var w = gui.Window.openKernel("Login", 64, 64) orelse return null;
@@ -147,7 +163,13 @@ const Screen = struct {
 
     fn goRect(s: *const Screen) Rect {
         const c = s.cardRect();
+        if (s.welcomes()) return .{ .x = c.x + 36, .y = c.y + 104, .w = c.w - 72, .h = 44 };
         return .{ .x = c.x + 36, .y = c.y + 214, .w = c.w - 72, .h = 38 };
+    }
+
+    fn installRect(s: *const Screen) Rect {
+        const c = s.cardRect();
+        return .{ .x = c.x + 36, .y = c.y + 194, .w = c.w - 72, .h = 44 };
     }
 
     fn powerRect(s: *const Screen, which: Hit) Rect {
@@ -167,6 +189,7 @@ const Screen = struct {
 
     fn hitAt(s: *const Screen, x: i32, y: i32) Hit {
         if (s.goRect().contains(x, y)) return .go;
+        if (s.welcomes() and s.installRect().contains(x, y)) return .install;
         if (s.locked) return .none;
         if (s.powerRect(.restart).contains(x, y)) return .restart;
         if (s.powerRect(.off).contains(x, y)) return .off;
@@ -199,6 +222,8 @@ const Screen = struct {
         s.back_len = @min(name.len, s.back_of.len);
         @memcpy(s.back_of[0..s.back_len], name[0..s.back_len]);
         lumenconf.loadFrom(if (who) |a| a.home else "/root");
+        // (Windows over this screen, such as the installer's, get frames like Lumen's.)
+        s.win.setTheme(gui.FrameColors.of(lumenconf.light_titles, lumenconf.colors[lumenconf.color].top));
         wallpaper.paint(&s.back);
         const r = s.cardRect();
         var card = gui.Canvas.init(card_w, card_h) orelse return;
@@ -221,12 +246,13 @@ const Screen = struct {
         @memcpy(c.pixels, s.back.pixels);
         const card = s.cardRect();
 
-        // The time and the date (UTC, as everywhere).
+        // The time and the date, on the wall (the kernel's clock is UTC; tz.zig).
         var ts: [2]i64 = .{ 0, 0 };
         _ = sys.syscall2(sys.nr.clock_gettime, 0, @intFromPtr(&ts));
         s.minute = @divTrunc(ts[0], 60);
+        const wall_minute = @divTrunc(tz.local(ts[0]), 60);
         var buf: [96]u8 = undefined;
-        const day_minutes: u32 = @intCast(@mod(s.minute, 1440));
+        const day_minutes: u32 = @intCast(@mod(wall_minute, 1440));
         const hour = day_minutes / 60;
         const clock = if (lumenconf.clock24)
             std.fmt.bufPrint(&buf, "{d:0>2}:{d:0>2}", .{ hour, day_minutes % 60 }) catch ""
@@ -234,10 +260,15 @@ const Screen = struct {
             std.fmt.bufPrint(&buf, "{d}:{d:0>2} {s}", .{ (hour + 11) % 12 + 1, day_minutes % 60, if (hour < 12) "AM" else "PM" }) catch "";
         const date_up: i32 = if (s.low()) 16 else 48;
         s.centered(if (s.low()) 40 else 76, card.y - date_up - @as(i32, if (s.low()) 26 else 36), clock, text);
-        s.centered(if (s.low()) 15 else 18, card.y - date_up, dateText(&buf, @intCast(@divTrunc(s.minute, 1440))), dim);
+        s.centered(if (s.low()) 15 else 18, card.y - date_up, dateText(&buf, @intCast(@divTrunc(wall_minute, 1440))), dim);
 
         if (people.len == 0) {
             s.label(15, card, "Nobody can log in here.", text);
+            return s.win.present();
+        }
+        if (s.welcomes()) {
+            s.drawWelcome(card);
+            s.drawPower();
             return s.win.present();
         }
         const who = people[chosen];
@@ -284,21 +315,57 @@ const Screen = struct {
                     s.label(14, r, fit(&nb, a.title, 14, r.w - 16), text);
                 }
             }
-            for ([_]Hit{ .restart, .off }, [_][]const u8{ "Restart", "Shut Down" }) |h, name| {
-                const r = s.powerRect(h);
-                const sure = std.meta.activeTag(s.armed) == std.meta.activeTag(h);
-                const here = std.meta.activeTag(s.hover) == std.meta.activeTag(h);
-                glass.tint(c, r, 10, if (sure) 0xb04040 else 0x0c1018, if (sure) 230 else if (here) 190 else 130);
-                s.label(14, r, if (sure) "Click again" else name, text);
-            }
+            s.drawPower();
         } else {
             s.centered(13, card.bottom() + 34, "Locked", dim);
         }
         s.win.present();
     }
 
+    /// Restart and Shut Down, in the corner.
+    fn drawPower(s: *Screen) void {
+        const c = &s.win.canvas;
+        for ([_]Hit{ .restart, .off }, [_][]const u8{ "Restart", "Shut Down" }) |h, name| {
+            const r = s.powerRect(h);
+            const sure = std.meta.activeTag(s.armed) == std.meta.activeTag(h);
+            const here = std.meta.activeTag(s.hover) == std.meta.activeTag(h);
+            glass.tint(c, r, 10, if (sure) 0xb04040 else 0x0c1018, if (sure) 230 else if (here) 190 else 130);
+            s.label(14, r, if (sure) "Click again" else name, text);
+        }
+    }
+
+    /// "Try Kite" and "Install Kite", each with what it does.
+    fn drawWelcome(s: *Screen, card: Rect) void {
+        const c = &s.win.canvas;
+        const accent = lumenconf.colors[lumenconf.color];
+        s.label(24, .{ .x = card.x, .y = card.y + 22, .w = card_w, .h = 34 }, "Welcome to Kite", text);
+        s.label(13, .{ .x = card.x, .y = card.y + 60, .w = card_w, .h = 24 }, if (s.message.len > 0) s.message else "Try it first, or put it on this computer.", if (s.message.len > 0) bad else dim);
+        const installing = installer_pid != 0;
+        for (
+            [_]Hit{ .go, .install },
+            [_]Rect{ s.goRect(), s.installRect() },
+            [_][]const u8{ if (s.busy) "One moment…" else "Try Kite", if (installing) "The installer is open" else "Install Kite" },
+            [_][]const u8{ "Runs from memory. Nothing is installed.", "Goes on a disk, with an account for you." },
+        ) |h, r, name, about| {
+            const here = std.meta.eql(s.hover, h);
+            if (h == .go) {
+                c.roundRect(r, 9, gui.mix(0xffffff, accent.top, if (here) 50 else 22));
+            } else {
+                glass.tint(c, r, 9, 0x05070c, if (here) 190 else 130);
+            }
+            glass.outline(c, r, 9, 0xffffff, if (std.meta.eql(s.picked, h)) 200 else 60);
+            s.label(16, r, name, if (installing) dim else 0xffffff);
+            s.label(12, .{ .x = card.x, .y = r.bottom() + 4, .w = card_w, .h = 22 }, about, dim);
+        }
+    }
+
     /// One event. True when the password (if there is one) was given and is right.
     fn handle(s: *Screen, e: gui.Event) bool {
+        if (installer_pid != 0 and !s.locked) {
+            // The installer has the floor: a click beside its window only brings it forward.
+            if (e == .press) showInstaller(&s.win);
+            return false;
+        }
         switch (e) {
             .motion => |m| {
                 const h = s.hitAt(m.x, m.y);
@@ -320,6 +387,7 @@ const Screen = struct {
         s.armed = .none;
         switch (h) {
             .go => return s.submit(),
+            .install => s.install(),
             .person => |i| s.choose(i),
             .restart, .off => {
                 if (std.meta.activeTag(was) == std.meta.activeTag(h)) leave(if (h == .off) .off else .restart);
@@ -342,6 +410,17 @@ const Screen = struct {
 
     fn key(s: *Screen, k: gui.Key) bool {
         if (people.len == 0) return false;
+        if (s.welcomes()) {
+            switch (k.code) {
+                13 => if (s.picked == .install) s.install() else return s.submit(),
+                9, gui.Key.up, gui.Key.down, gui.Key.left, gui.Key.right => {
+                    s.picked = if (s.picked == .install) .go else .install;
+                    s.draw();
+                },
+                else => {},
+            }
+            return false;
+        }
         switch (k.code) {
             13 => return s.submit(),
             8, 127 => s.len -|= 1,
@@ -380,6 +459,12 @@ const Screen = struct {
         s.message = "That isn't the right password.";
         s.draw();
         return false;
+    }
+
+    fn install(s: *Screen) void {
+        s.message = if (startInstaller()) "" else "The installer couldn't start.";
+        s.hover = .none;
+        s.draw();
     }
 
     /// Redraws when the clock's minute has turned.
@@ -428,12 +513,42 @@ fn leave(action: power.Action) void {
     power.now(action);
 }
 
+/// The installer's pid, while it's open over the login screen.
+var installer_pid: u32 = 0;
+
+/// Opens the installer's window. (It runs as root, as this does; Restart Now in it restarts.)
+fn startInstaller() bool {
+    if (installer_pid != 0) return true;
+    const pid = sys.syscall0(sys.nr.fork);
+    if (pid == 0) {
+        _ = sys.syscall0(112); // setsid
+        var env: accounts.Env = undefined;
+        env.init(people[chosen]);
+        const argv = [_:null]?[*:0]const u8{ "/bin/install", null };
+        _ = sys.syscall3(sys.nr.execve, @intFromPtr(argv[0].?), @intFromPtr(&argv), @intFromPtr(&env.vars));
+        sys.exit(127);
+    }
+    switch (sys.check(pid)) {
+        .ok => |p| installer_pid = @intCast(p),
+        .err => return false,
+    }
+    return true;
+}
+
+/// Brings the installer's window to the front, also when it was minimized (there's no taskbar
+/// here to bring it back with).
+fn showInstaller(w: *gui.Window) void {
+    var windows: [8]gui.Listed = undefined;
+    const n = w.list(&windows);
+    if (n > 0) w.activate(windows[n - 1].id);
+}
+
 /// Starts Lumen as `a`. Its pid, and the pipe it talks to us through.
 fn start(a: accounts.Account) ?struct { pid: u32, from: i32 } {
     // A folder for the session's sockets that nobody else can look into.
     var dir_buf: [64]u8 = undefined;
     const dir = std.fmt.bufPrintSentinel(&dir_buf, "/run/user/{d}", .{a.uid}, 0) catch return null;
-    @import("lib/file.zig").makePath(dir);
+    file.makePath(dir);
     _ = sys.syscall3(92, @intFromPtr(dir.ptr), a.uid, a.gid); // chown
     _ = sys.syscall2(90, @intFromPtr(dir.ptr), 0o700); // chmod
     const pipe = os.pipe() orelse return null;
@@ -535,8 +650,12 @@ pub fn main(_: rt.Args) u8 {
     screen.draw();
     var mark = accountsMark();
     while (true) {
-        const e = screen.win.next(5000) orelse return 1;
-        while (power.reap() != null) {}
+        const e = screen.win.next(if (installer_pid != 0) 500 else 5000) orelse return 1;
+        while (power.reap()) |pid| {
+            if (pid != installer_pid) continue;
+            installer_pid = 0; // closed, or "Later"
+            screen.draw();
+        }
         if (e == .tick) {
             // Somebody new, or a password set, from the command line?
             const now = accountsMark();

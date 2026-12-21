@@ -10,6 +10,7 @@ pub const Event = @import("gui/window.zig").Event;
 pub const Key = @import("gui/window.zig").Key;
 pub const Role = @import("gui/window.zig").Role;
 pub const Listed = @import("gui/window.zig").Listed;
+pub const FrameColors = @import("gui/window.zig").FrameColors;
 pub const mix = @import("gui/canvas.zig").mix;
 
 const widgets = @import("gui/widgets.zig");
@@ -22,6 +23,7 @@ pub const setText = widgets.setText;
 pub const getText = widgets.getText;
 pub const setItems = widgets.setItems;
 pub const selected = widgets.selected;
+pub const setSelected = widgets.setSelected;
 pub const setProgress = widgets.setProgress;
 pub const TextView = widgets.TextView;
 pub const textbuf = @import("textbuf.zig");

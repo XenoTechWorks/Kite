@@ -4,6 +4,7 @@
 const std = @import("std");
 const rt = @import("lib/rt.zig");
 const file = @import("lib/file.zig");
+const tz = @import("lib/tz.zig");
 const sys = rt.sys;
 pub const _start = rt._start;
 comptime {
@@ -48,11 +49,15 @@ fn modeString(mode: u32, out: *[10]u8) void {
     };
     const chars = "rwxrwxrwx";
     for (0..9) |i| out[1 + i] = if (mode & (@as(u32, 0o400) >> @intCast(i)) != 0) chars[i] else '-';
+    // Set-user-id, set-group-id and sticky share the x's places (capital when there's no x).
+    for ([_]u32{ 0o4000, 0o2000, 0o1000 }, [_]usize{ 3, 6, 9 }, "sst") |bit, at, c| {
+        if (mode & bit != 0) out[at] = if (out[at] == 'x') c else std.ascii.toUpper(c);
+    }
 }
 
 /// Year-month-day hour:minute from seconds since 1970.
 fn formatTime(t: i64, buf: []u8) []const u8 {
-    const secs: u64 = @intCast(@max(t, 0));
+    const secs: u64 = @intCast(@max(tz.local(t), 0)); // on the wall
     const days = secs / 86400;
     const rem = secs % 86400;
     // Civil date from days (Howard Hinnant's algorithm).

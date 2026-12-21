@@ -14,6 +14,7 @@ const gui = @import("lib/gui.zig");
 const icon = @import("lib/gui/icon.zig");
 const png = @import("lib/png.zig");
 const file = @import("lib/file.zig");
+const tar = @import("lib/tar.zig");
 const http = @import("lib/http.zig");
 const sw = @import("lib/software.zig");
 const sys = rt.sys;
@@ -84,6 +85,9 @@ fn keepText(t: []u8) void {
 fn freeAll() void {
     for (items[0..count]) |*it| if (it.picture) |*p| p.deinit();
     for (texts[0..text_count]) |t| if (t) |s| gpa.free(s);
+    if (pictures) |p| gpa.free(p);
+    pictures = null;
+    pictures_asked = false;
     text_count = 0;
     count = 0;
 }
@@ -145,6 +149,30 @@ fn filter() void {
     clampScroll();
 }
 
+/// The server's pictures (icons.tar), fetched when the first is wanted.
+var pictures: ?[]u8 = null;
+var pictures_asked = false;
+
+/// NAME.png in there.
+fn serverPicture(name: []const u8) ?[]const u8 {
+    if (!pictures_asked and offline == null) {
+        pictures_asked = true;
+        pictures = sw.fetch("icons.tar", null) catch null;
+    }
+    const archive = pictures orelse return null;
+    var buf: [100]u8 = undefined;
+    const wanted = std.fmt.bufPrint(&buf, "{s}.png", .{name}) catch return null;
+    var at: usize = 0;
+    while (at + 512 <= archive.len and archive[at] != 0) {
+        const size: usize = @intCast(tar.readOctal(archive[at + 124 .. at + 136]));
+        const data = at + 512;
+        if (size > archive.len - data) return null;
+        if (std.mem.eql(u8, std.mem.sliceTo(archive[at .. at + 100], 0), wanted)) return archive[data .. data + size];
+        at = data + std.mem.alignForward(usize, size, 512);
+    }
+    return null;
+}
+
 /// One picture a turn, after the window is up: the installed copy's, else the server's.
 fn fetchOnePicture() bool {
     for (items[0..count]) |*it| {
@@ -152,13 +180,12 @@ fn fetchOnePicture() bool {
         it.asked = true;
         var buf: [600]u8 = undefined;
         const local = std.fmt.bufPrintSentinel(&buf, "{s}/{s}/.package/icon.png", .{ sw.store, it.pkg.name }, 0) catch return true;
-        const data = file.read(local) catch blk: {
-            if (offline != null) return true;
-            var what: [100]u8 = undefined;
-            break :blk sw.fetch(std.fmt.bufPrint(&what, "icons/{s}.png", .{it.pkg.name}) catch return true, null) catch return true;
-        };
-        defer gpa.free(data);
-        it.picture = png.decode(data) catch null;
+        if (file.read(local)) |data| {
+            defer gpa.free(data);
+            it.picture = png.decode(data) catch null;
+        } else |_| {
+            it.picture = png.decode(serverPicture(it.pkg.name) orelse return true) catch null;
+        }
         return true;
     }
     return false;
@@ -188,7 +215,8 @@ fn setStatus(comptime fmt: []const u8, args: anytype) void {
     status_len = if (std.fmt.bufPrint(&status_buf, fmt, args)) |s| s.len else |_| 0;
 }
 
-/// Runs `pkg` with these arguments, its output coming back through a pipe.
+/// Runs `pkg` with these arguments, its output coming back through a pipe. The store is root's, so
+/// for anybody else `admin` runs it, which asks for their password first.
 fn startPkg(i: usize, removing: bool) void {
     if (job != null) return;
     var fds: [2]i32 = undefined;
@@ -204,10 +232,13 @@ fn startPkg(i: usize, removing: bool) void {
         _ = sys.syscall2(sys.nr.dup2, @bitCast(@as(isize, fds[1])), 2);
         sys.close(fds[0]);
         sys.close(fds[1]);
-        const get = [_:null]?[*:0]const u8{ "pkg", "get", "--progress", name, null };
-        const remove = [_:null]?[*:0]const u8{ "pkg", "remove", name, null };
-        const argv: [*:null]const ?[*:0]const u8 = if (removing) &remove else &get;
-        _ = sys.syscall3(sys.nr.execve, @intFromPtr("/bin/pkg"), @intFromPtr(argv), @intFromPtr(rt.environ));
+        const get = [_:null]?[*:0]const u8{ "admin", "pkg", "get", "--progress", name, null };
+        const remove = [_:null]?[*:0]const u8{ "admin", "pkg", "remove", name, null };
+        const am_root = sys.syscall0(102) == 0;
+        const all: [*:null]const ?[*:0]const u8 = if (removing) &remove else &get;
+        const argv = if (am_root) all + 1 else all;
+        const program: [*:0]const u8 = if (am_root) "/bin/pkg" else "/bin/admin";
+        _ = sys.syscall3(sys.nr.execve, @intFromPtr(program), @intFromPtr(argv), @intFromPtr(rt.environ));
         sys.exit(127);
     }
     sys.close(fds[1]);
@@ -229,8 +260,8 @@ fn jobLine(j: *Job, l: []const u8) void {
     } else if (std.mem.startsWith(u8, l, "Installing ")) {
         j.unpacking = true;
         setStatus("Installing {s}…", .{items[j.item].pkg.title});
-    } else if (std.mem.startsWith(u8, l, "pkg: ")) {
-        const say = l["pkg: ".len..];
+    } else if (std.mem.startsWith(u8, l, "pkg: ") or std.mem.startsWith(u8, l, "admin: ")) {
+        const say = l[std.mem.indexOf(u8, l, ": ").? + 2 ..];
         j.complaint_len = @min(say.len, j.complaint.len);
         @memcpy(j.complaint[0..j.complaint_len], say[0..j.complaint_len]);
     }

@@ -14,7 +14,7 @@ const config = @import("config.zig");
 const screens = @import("screen.zig");
 const Screen = screens.Screen;
 
-const version = "0.2.0";
+const version = "0.2.1";
 const config_path = "/boot/limine/limine.conf";
 
 pub const panic = std.debug.FullPanic(struct {

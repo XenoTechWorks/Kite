@@ -117,7 +117,7 @@ pub fn create(flags: u32) -> SysResult {
         handle: Handle::Epoll(ep),
         offset: Mutex::new(0),
         flags: Mutex::new(2),
-        path: String::from("anon_inode:[eventpoll]"),
+        path: Mutex::new(String::from("anon_inode:[eventpoll]")),
     });
     Ok(proc::current().files().fds.insert(file, flags & EPOLL_CLOEXEC != 0, 0)? as u64)
 }

@@ -77,7 +77,7 @@ bastet_button = button_xy(bastet_row)
 
 with Machine(software=True) as m:
     m.run("software &")
-    time.sleep(10)  # asking the server, then the pictures one by one
+    time.sleep(10)  # asking the server, then the pictures
     rows = shot(m, "software-1.png")
     card = rows[row0[1] + 30][row0[0] + 200]
     check("Software opens with the packages listed", card != rows[cy + WIN_H - 60][cx + WIN_W // 2] or card != (0x22, 0x26, 0x2e), card)
@@ -112,6 +112,70 @@ with Machine(software=True) as m:
     after = shot(m, "software-5.png")[menu_spot[1]][menu_spot[0]]
     check("the Apps menu has a column for what Software installed", after != before, (before, after))
     m.monitor("sendkey esc")
+
+# The same from an ordinary account, in the desktop: installing asks for the person's password
+# (admin, and sudo behind it), and what's installed runs as them.
+BASTET = (873, 409)  # its button, where Lumen first puts the window
+fd, disk = tempfile.mkstemp(suffix=".img")
+os.close(fd)
+os.truncate(disk, 64 * 1024 * 1024)  # empty: accounts from out/disk.img would be in the way
+
+
+def type_password(m, *names):
+    for k in names:
+        m.monitor("sendkey " + k, wait=0.1)
+    time.sleep(3)
+
+
+def uid_of(m, program):
+    for pid in (m.run("ls /proc") or "").split():
+        if pid.isdigit():
+            status = m.run(f"cat /proc/{pid}/status") or ""
+            if f"Name:\t{program}\n" in status.replace("\r", "") + "\n":
+                return int(status.split("Uid:\t")[1].split()[0])
+    return None
+
+
+try:
+    with Machine(disk=disk, scratch_disk=False, desktop=True, software=True) as m:
+        m.run("useradd -G wheel ada")
+        m.type("passwd ada\r")
+        for _ in range(2):
+            time.sleep(1.5)
+            m.type("kite\r")
+        time.sleep(8)  # the login screen looks for new accounts every few seconds
+        m.drain()
+        type_password(m, "k", "i", "t", "e", "ret")
+        time.sleep(8)
+        m.type("su ada\r")
+        time.sleep(1.5)
+        m.run("export XDG_RUNTIME_DIR=/run/user/1000")
+        m.run("export WAYLAND_DISPLAY=wayland-1")
+        m.run("software 2>/tmp/said &")
+        m.run("exit")
+        time.sleep(8)
+        check("an ordinary account's Software runs as them", uid_of(m, "software") == 1000, uid_of(m, "software"))
+
+        click(m, *BASTET)
+        time.sleep(4)
+        shot(m, "software-6.png")
+        type_password(m, "n", "o", "ret")
+        check("a wrong password installs nothing", "bastet" not in (m.run("ls /var/lib/software/") or ""))
+        type_password(m, "k", "i", "t", "e", "ret")
+        for _ in range(20):
+            time.sleep(2)
+            if "bastet" in (m.run("ls /usr/games") or ""):
+                break
+        time.sleep(3)
+        shot(m, "software-7.png")
+        out = m.run("ls -l /var/lib/software/") or ""
+        check("the right one installs it, as root's", "bastet" in out and "root" in out, (out, m.run("cat /tmp/said")))
+        click(m, *BASTET)  # now Play
+        time.sleep(6)
+        shot(m, "software-8.png")
+        check("and Play runs it as the person", uid_of(m, "bastet") == 1000, uid_of(m, "bastet"))
+finally:
+    os.unlink(disk)
 
 print(f"{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

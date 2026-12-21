@@ -29,7 +29,16 @@ pub fn dispatch(frame: &mut TrapFrame) {
         number = crate::proc::ptrace::syscall_entry(frame, number);
     }
     let a = [frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9];
-    let result = if number == u64::MAX { Err(ENOSYS) } else { call(frame, number, a) };
+    // A sandboxed process's seccomp filters decide first whether the call happens at all.
+    let refused = match &crate::proc::current().sandbox.seccomp {
+        Some(filters) if number != u64::MAX => seccomp_verdict(filters.clone(), frame, number, a),
+        _ => None,
+    };
+    let result = match refused {
+        Some(e) => Err(e),
+        None if number == u64::MAX => Err(ENOSYS),
+        None => call(frame, number, a),
+    };
     frame.rax = match result {
         Ok(v) => v,
         Err(e) => (-e) as u64,
@@ -38,6 +47,25 @@ pub fn dispatch(frame: &mut TrapFrame) {
         crate::proc::ptrace::syscall_exit(frame);
     }
     crate::proc::signal::deliver(frame);
+}
+
+/// What seccomp says about a call: None to let it happen, or the error it fails with. A filter
+/// that ends the process does so here.
+fn seccomp_verdict(filters: alloc::sync::Arc<crate::proc::seccomp::Filters>, frame: &TrapFrame, n: u64, a: [u64; 6]) -> Option<Errno> {
+    use crate::proc::seccomp::*;
+    let verdict = filters.check(&Data { nr: n as u32, ip: frame.rip, args: a });
+    const SIGSYS: usize = 31;
+    match verdict & 0xffff_0000 {
+        RET_ALLOW | RET_LOG => None,
+        RET_ERRNO => Some((verdict & 0xffff).min(4095) as Errno),
+        RET_TRAP => {
+            crate::proc::signal::send(crate::proc::current(), SIGSYS);
+            Some(ENOSYS)
+        }
+        // No tracer or notifier is listening: as Linux does then, the call fails.
+        RET_TRACE | RET_USER_NOTIF => Some(ENOSYS),
+        _ => crate::proc::exit(SIGSYS as i32 | 0x80), // killed by SIGSYS, with a core
+    }
 }
 
 fn call(frame: &mut TrapFrame, n: u64, a: [u64; 6]) -> SysResult {
@@ -91,6 +119,10 @@ fn call(frame: &mut TrapFrame, n: u64, a: [u64; 6]) -> SysResult {
         63 => misc::uname(a[0]),
         72 => fs::fcntl(a[0] as i32, a[1] as u32, a[2]),
         74 | 75 | 162 => Ok(0), // fsync, fdatasync, sync: everything is in memory
+        // syncfs: as sync, for the file system an open file is on (which must be open).
+        306 => crate::proc::current().files().fds.get(a[0] as i32).map(|_| 0),
+        40 => fs::sendfile(a[0] as i32, a[1] as i32, a[2], a[3] as usize),
+        326 => fs::copy_file_range(a[0] as i32, a[1], a[2] as i32, a[3], a[4] as usize, a[5] as u32),
         76 => fs::truncate_path(a[0], a[1]),
         77 => fs::ftruncate(a[0] as i32, a[1]),
         285 => fs::fallocate(a[0] as i32, a[1] as u32, a[2], a[3]),
@@ -157,6 +189,8 @@ fn call(frame: &mut TrapFrame, n: u64, a: [u64; 6]) -> SysResult {
         122 => Ok(crate::proc::current().creds.euid as u64),
         123 => Ok(crate::proc::current().creds.egid as u64),
         124 => process::getsid(a[0] as u32),
+        125 => misc::capget(a[0], a[1]),
+        126 => misc::capset(a[0], a[1]),
         127 => process::rt_sigpending(a[0]),
         128 => crate::proc::signal::timed_wait(a[0], a[1], a[2]),
         130 => crate::proc::signal::suspend(crate::mm::user::read_u64(crate::proc::current().space(), a[0])?),
@@ -164,11 +198,16 @@ fn call(frame: &mut TrapFrame, n: u64, a: [u64; 6]) -> SysResult {
         135 => process::personality(a[0] as u32),
         137 => fs::statfs_path(a[0], a[1]),
         138 => fs::fstatfs(a[0] as i32, a[1]),
-        157 => process::prctl(a[0] as u32, a[1]),
+        157 => process::prctl(a[0] as u32, a[1], a[2]),
+        155 => fs::pivot_root(a[0], a[1]),
+        272 => process::unshare(a[0]),
+        317 => process::seccomp(a[0] as u32, a[1] as u32, a[2]),
         169 => misc::reboot(a[0] as u32, a[1] as u32, a[2] as u32),
         158 => process::arch_prctl(a[0] as u32, a[1]),
         160 => Ok(0), // setrlimit
         161 => fs::chroot(a[0]),
+        165 => fs::mount(a[0], a[1], a[2], a[3]),
+        166 => fs::umount(a[0], a[1] as u32),
         173 => Err(EPERM), // ioperm: no direct hardware ports for programs (Doom asks, for AdLib music)
         186 => Ok(crate::proc::current().pid as u64), // gettid
         200 => process::tkill(a[0] as u32, a[1] as usize),

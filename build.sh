@@ -50,17 +50,17 @@ find "$stage" -type f -exec chmod 644 {} +
 mkdir -p "$stage/usr"
 ln -s ../bin "$stage/usr/bin"
 ln -s ../sbin "$stage/usr/sbin"
-for program in init fresh ls cat echo uname fileops glance clock textclock widgets calc files edit textedit eyes gzip tar zip pkg users ping ifconfig host nc doom terminal greeter lumen power install pictures software sysmon settings desktop-settings play head tail printf; do
+for program in init fresh ls cat echo uname fileops glance clock textclock widgets calc files edit textedit eyes gzip tar zip pkg users ping ifconfig host nc doom terminal greeter lumen power install admin pictures software sysmon settings desktop-settings play head tail printf; do
     dest="$stage/bin/$program"
     [[ $program == init ]] && dest="$stage/sbin/init"
     "$zig" build-exe "$root/user/src/$program.zig" -target x86_64-linux-none -O ${ZIG_MODE:-ReleaseSmall} -fstrip \
         -fsingle-threaded --name "$program" -femit-bin="$dest" --cache-dir "$root/user/.zig-cache" \
         --global-cache-dir "$HOME/.cache/zig"
 done
-for name in mkdir rm touch clear; do ln -sf fileops "$stage/bin/$name"; done
+for name in mkdir rm touch cp chmod clear; do ln -sf fileops "$stage/bin/$name"; done
 for name in gunzip zcat; do ln -sf gzip "$stage/bin/$name"; done
 ln -sf zip "$stage/bin/unzip"
-for name in id whoami su login useradd passwd; do ln -sf users "$stage/bin/$name"; done
+for name in id whoami su sudo login useradd passwd; do ln -sf users "$stage/bin/$name"; done
 for name in reboot poweroff shutdown; do ln -sf power "$stage/bin/$name"; done
 chmod 600 "$stage/etc/shadow"
 ln -sf fresh "$stage/bin/sh"
@@ -108,6 +108,7 @@ gcc -O2 -o "$stage/bin/anonmem-test" "$root/tests/anonmem.c"
 gcc -O2 -Wno-unused-result -o "$stage/bin/events-test" "$root/tests/events.c"
 gcc -O2 -Wno-unused-result -o "$stage/bin/pty-test" "$root/tests/ptys.c"
 gcc -O2 -Wno-unused-result -o "$stage/bin/jail-test" "$root/tests/jail.c"
+gcc -O2 -static -Wno-unused-result -o "$stage/bin/sandbox-test" "$root/tests/sandbox.c"
 gcc -O2 -Wno-unused-result -o "$stage/bin/trace-test" "$root/tests/trace.c"
 gcc -O2 -Wno-unused-result -o "$stage/bin/memfd-test" "$root/tests/memfd.c"
 gcc -O2 -Wno-unused-result -o "$stage/bin/stress-test" "$root/tests/stress.c"
@@ -359,6 +360,19 @@ if [[ -f /etc/ssl/certs/ca-certificates.crt ]]; then
     cp /etc/ssl/certs/ca-certificates.crt "$stage/etc/ssl/certs/"
 fi
 
+step "time zones"
+# The tz database, as zic compiled it on this machine: /etc/localtime points into it (the installer
+# sets it), and zone1970.tab lists the zones to choose from. Each file is copied on its own (no
+# hard or symbolic links: the boot archive's reader and the installer make plain files), without
+# the posix/ and right/ copies of the whole tree.
+if [[ -f /usr/share/zoneinfo/zone1970.tab ]]; then
+    mkdir -p "$stage/usr/share/zoneinfo"
+    (cd /usr/share/zoneinfo && find . -mindepth 1 -maxdepth 1 ! -name posix ! -name right ! -name posixrules \
+        -exec cp -rL {} "$stage/usr/share/zoneinfo/" \;)
+else
+    echo "    no /usr/share/zoneinfo here: Kite will only know UTC"
+fi
+
 step "fonts"
 # Inter (SIL Open Font License) for graphical apps, downloaded once.
 fonts="$HOME/.cache/kite/fonts"
@@ -435,11 +449,11 @@ xorriso -as mkisofs -quiet -R -r -J -b boot/limine/limine-bios-cd.bin -no-emul-b
 step "Software's packages (out/software)"
 # Games and apps for Software to install, made from Ubuntu's packages (see software/packages.toml).
 # Not part of the ISO: run.sh serves them. SKIP_SOFTWARE=1 leaves them as they are.
-# Off Ubuntu (no apt-get), they're built in an Ubuntu container with podman.
+# Off Ubuntu (no apt-get), they're built in an Ubuntu container, with podman or without.
 software_build=()
 if command -v apt-get >/dev/null; then
     software_build=(python3 "$root/software/build.py")
-elif command -v podman >/dev/null; then
+elif command -v podman >/dev/null || unshare --user --map-root-user --map-auto true 2>/dev/null; then
     software_build=(bash "$root/software/build-in-container.sh")
 fi
 if [[ -z "${SKIP_SOFTWARE:-}" && ${#software_build[@]} -gt 0 ]]; then
@@ -449,7 +463,7 @@ if [[ -z "${SKIP_SOFTWARE:-}" && ${#software_build[@]} -gt 0 ]]; then
         echo "    couldn't build them (see out/software.log); the old ones in out/software are kept"
     fi
 elif [[ -z "${SKIP_SOFTWARE:-}" ]]; then
-    echo "    no apt-get or podman here: out/software is left as it was"
+    echo "    no apt-get, podman or user namespaces here: out/software is left as it was"
 fi
 # Packages leave out the libraries the system had when they were built. If this system no longer
 # has one, every package that needs it fails with "error while loading shared libraries".

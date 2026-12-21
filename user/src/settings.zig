@@ -8,6 +8,7 @@ const rt = @import("lib/rt.zig");
 const gui = @import("lib/gui.zig");
 const net = @import("lib/net.zig");
 const lumenconf = @import("lib/lumenconf.zig");
+const tz = @import("lib/tz.zig");
 const sys = rt.sys;
 pub const _start = rt._start;
 comptime {
@@ -69,10 +70,11 @@ fn tick(_: *gui.App, _: ?*anyopaque) void {
     const up = std.fmt.parseInt(u64, std.mem.sliceTo(readFile("/proc/uptime", &buf), '.'), 10) catch 0;
     var t: [96]u8 = undefined;
     gui.setText(up_label, std.fmt.bufPrint(&t, "Up for {d} h {d} min", .{ up / 3600, up % 3600 / 60 }) catch "");
-    // The date and time (the clock is UTC).
+    // The date and time, on the wall (the kernel's clock is UTC).
     var ts: [2]i64 = .{ 0, 0 };
     _ = sys.syscall2(228, 0, @intFromPtr(&ts)); // CLOCK_REALTIME
-    const now: u64 = @intCast(@max(ts[0], 0));
+    const zone = tz.at(ts[0]);
+    const now: u64 = @intCast(@max(ts[0] + zone.offset, 0));
     const days = now / 86400;
     const z = days + 719468;
     const era = z / 146097;
@@ -83,7 +85,7 @@ fn tick(_: *gui.App, _: ?*anyopaque) void {
     const day = doy - (153 * mp + 2) / 5 + 1;
     const month = if (mp < 10) mp + 3 else mp - 9;
     const year = yoe + era * 400 + @intFromBool(month <= 2);
-    gui.setText(clock_label, std.fmt.bufPrint(&t, "{d}-{d:0>2}-{d:0>2}  {d:0>2}:{d:0>2}:{d:0>2} UTC", .{ year, month, day, now % 86400 / 3600, now % 3600 / 60, now % 60 }) catch "");
+    gui.setText(clock_label, std.fmt.bufPrint(&t, "{d}-{d:0>2}-{d:0>2}  {d:0>2}:{d:0>2}:{d:0>2} {s}", .{ year, month, day, now % 86400 / 3600, now % 3600 / 60, now % 60, zone.abbrev() }) catch "");
 }
 
 fn showNetwork() void {
@@ -177,7 +179,10 @@ fn changePassword(_: *gui.App, _: ?*anyopaque) void {
     const old = if (am_root) "" else gui.getText(old_entry);
     const typed = std.fmt.bufPrint(&input, "{s}{s}{s}\n{s}\n", .{ old, if (old.len > 0) "\n" else "", new, new }) catch return;
     var said: [512]u8 = undefined;
-    const argv = [_:null]?[*:0]const u8{ "/bin/passwd", null };
+    // Unlocked (through sudo), "your" password is still the person's, not root's.
+    var who_buf: [64]u8 = undefined;
+    const who: ?[*:0]const u8 = if (!am_root) null else rt.cstr(&who_buf, rt.getenv("SUDO_USER") orelse "root");
+    const argv = [_:null]?[*:0]const u8{ "/bin/passwd", who, null };
     gui.setText(pass_status, runWith(&argv, typed, &said) orelse if (new.len == 0) "Removed: anyone can log in as you." else "Changed.");
     for ([_]*gui.Widget{ old_entry, new_entry, again_entry }) |e| gui.setText(e, "");
 }
@@ -201,6 +206,22 @@ fn addPerson(_: *gui.App, _: ?*anyopaque) void {
     gui.setText(person_status, std.fmt.bufPrint(&t, "{s} can log in now{s}.", .{ name, if (pass.len > 0) "" else " (no password)" }) catch "");
     gui.setText(person_entry, "");
     gui.setText(person_pass, "");
+}
+
+/// Settings again, as root, once the password is given, in place of this window.
+fn unlock(app: *gui.App, _: ?*anyopaque) void {
+    const pid = sys.syscall0(sys.nr.fork);
+    if (pid == 0) {
+        // (A child that ends straight away, so nobody has to wait for the new one.)
+        if (sys.syscall0(sys.nr.fork) != 0) sys.exit(0);
+        const argv = [_:null]?[*:0]const u8{ "admin", "settings", null };
+        _ = sys.syscall3(sys.nr.execve, @intFromPtr("/bin/admin"), @intFromPtr(&argv), @intFromPtr(rt.environ));
+        sys.exit(127);
+    }
+    if (sys.check(pid) == .err) return;
+    var status: i32 = 0;
+    _ = sys.syscall4(sys.nr.wait4, pid, @intFromPtr(&status), 0, 0);
+    app.exit();
 }
 
 fn startChanged(_: *gui.App, _: ?*anyopaque) void {
@@ -310,8 +331,9 @@ pub fn main(_: rt.Args) u8 {
         app.hbox(.{ .spacing = 12 }, &.{ start_toggle, app.label("Start with the login screen", .{}) }),
     }) else app.vbox(.{ .spacing = 8, .expand = true }, &.{
         app.separator(),
-        app.label("Only root can change the network, the name,", .{ .dim = true }),
-        app.label("or who has an account.", .{ .dim = true }),
+        app.label("The network, the name and people's accounts", .{ .dim = true }),
+        app.label("are for an administrator to change.", .{ .dim = true }),
+        app.hbox(.{}, &.{ app.spacer(), app.button("Unlock…", .{ .f = unlock }) }),
     });
     const accounts = app.vbox(.{ .spacing = 8, .expand = true }, &.{ password, others });
     const root = app.vbox(.{ .padding = 22, .spacing = 14 }, &.{

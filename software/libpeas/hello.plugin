@@ -1,0 +1,6 @@
+[Plugin]
+Module=hello
+Name=Hello
+Description=A plugin that says hello, to show libpeas works
+Authors=Kite
+Copyright=Free to use

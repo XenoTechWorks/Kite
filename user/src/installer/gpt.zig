@@ -18,6 +18,74 @@ const entries = 128;
 const entry_size = 128;
 const entry_sectors = entries * entry_size / 512; // 32
 
+/// What's on a disk now, in words, for the installer to say what it will erase: its partitions'
+/// names ("EFI system partition, Kite system"), "partitions without names", "nothing (it's
+/// empty)" when it's all zeros at the start, or "data, but no partition table Kite knows".
+pub fn describe(d: Disk, buf: []u8) []const u8 {
+    var head: [512 * 2]u8 = undefined;
+    d.read(0, &head) catch return "something that couldn't be read";
+    if (!std.mem.eql(u8, head[512..520], "EFI PART")) {
+        for (head) |b| if (b != 0) return "data, but no partition table Kite knows";
+        return "nothing (it looks empty)";
+    }
+    const at = std.mem.readInt(u64, head[512 + 72 ..][0..8], .little);
+    const count = @min(std.mem.readInt(u32, head[512 + 80 ..][0..4], .little), 128);
+    const size = std.mem.readInt(u32, head[512 + 84 ..][0..4], .little);
+    if (size != entry_size) return "partitions Kite can't read";
+    var table: [entries * entry_size]u8 = undefined;
+    d.read(at * 512, &table) catch return "partitions Kite can't read";
+    var used: usize = 0;
+    var found: usize = 0;
+    for (0..count) |i| {
+        const e = table[i * entry_size ..][0..entry_size];
+        if (std.mem.allEqual(u8, e[0..16], 0)) continue;
+        found += 1;
+        var name: [72]u8 = undefined;
+        var n: usize = 0;
+        var k: usize = 0;
+        while (k < 36) : (k += 1) {
+            const u = std.mem.readInt(u16, e[56 + 2 * k ..][0..2], .little);
+            if (u == 0) break;
+            name[n] = if (u < 128) @intCast(u) else '?';
+            n += 1;
+        }
+        const piece = if (n == 0) "a partition with no name" else name[0..n];
+        const sep = if (used == 0) "" else ", ";
+        if (used + sep.len + piece.len > buf.len) break;
+        @memcpy(buf[used..][0..sep.len], sep);
+        used += sep.len;
+        @memcpy(buf[used..][0..piece.len], piece);
+        used += piece.len;
+    }
+    if (found == 0) return "an empty partition table";
+    return buf[0..used];
+}
+
+pub const Range = struct { first: u64, last: u64 };
+
+/// Where an installed Kite is on a disk: its boot partition and its system (the first and second
+/// partitions, as the installer makes them), or null when it has none.
+pub fn findKite(d: Disk) ?struct { esp: Range, system: Range } {
+    var head: [512]u8 = undefined;
+    d.read(512, &head) catch return null;
+    if (!std.mem.eql(u8, head[0..8], "EFI PART")) return null;
+    if (std.mem.readInt(u32, head[84..88], .little) != entry_size) return null;
+    var two: [512]u8 = undefined;
+    d.read(std.mem.readInt(u64, head[72..80], .little) * 512, &two) catch return null;
+    const boot = two[0..entry_size];
+    const system = two[entry_size..][0..entry_size];
+    if (!std.mem.eql(u8, boot[0..16], &esp_type) or !std.mem.eql(u8, system[0..16], &linux_type)) return null;
+    for ("Kite system\x00", 0..) |c, k| {
+        if (std.mem.readInt(u16, system[56 + 2 * k ..][0..2], .little) != c) return null;
+    }
+    const range = struct {
+        fn of(e: []const u8) Range {
+            return .{ .first = std.mem.readInt(u64, e[32..40], .little), .last = std.mem.readInt(u64, e[40..48], .little) };
+        }
+    }.of;
+    return .{ .esp = range(boot), .system = range(system) };
+}
+
 /// The first and last sectors partitions may use on a disk of `sectors`.
 pub fn usable(sectors: u64) struct { first: u64, last: u64 } {
     return .{ .first = 2 + entry_sectors, .last = sectors - 2 - entry_sectors };

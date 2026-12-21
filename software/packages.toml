@@ -4,7 +4,7 @@
 #
 #   debs      the Ubuntu packages whose files go in (the first one names the version); leave it
 #             out for a package that is only our own files (a launcher, say), and give `version`
-#   version   the version to show when there are no debs to take it from
+#   version   the version to show, when the first deb's isn't it (or there are no debs)
 #   only      if given, just these files from them (paths relative to /)
 #   run       the command that starts it
 #   terminal  runs inside a Terminal window (a text-mode program)
@@ -14,6 +14,8 @@
 #   depends   packages from here it needs (installed first; they come earlier in this file)
 #   script    a build step of ours (software/...), run with the files in $TREE
 #   tools     .debs only that step uses (headers, compilers): unpacked for it, not shipped
+#   build_deps  Ubuntu packages that step builds with, installed (build-in-container.sh installs
+#             them; on an Ubuntu machine, install them yourself): for software built from source
 #   icon      a picture for it: a file from the packages, or an Oxygen icon (rootfs/usr/share/icons)
 #
 # Everything here is free software (see each package's usr/share/doc/NAME/copyright).
@@ -293,3 +295,138 @@ depends = ["mesa"]
 run = "/usr/games/supertuxkart"
 about = "Kart racing in 3D with Tux and friends: race, battle and play soccer on dozens of tracks."
 icon = "usr/share/icons/hicolor/128x128/apps/supertuxkart.png"
+
+# GTK, the toolkit most Linux desktop apps are built with, both versions side by side: GTK 3 for
+# older apps (Budgie, Thunar, GIMP 2...) and GTK 4 for newer ones. Each app loads the one it was
+# built for. They draw with the processor (Lumen sets GSK_RENDERER=cairo) on Wayland (GDK_BACKEND).
+# With them: the Adwaita icons, the image loaders (SVG too), fontconfig's settings, and the
+# adw-gtk3 theme so GTK 3 apps look like GTK 4's. gtk/build.sh compiles what Ubuntu would at
+# install time (the settings schemas, the loader list, the icon caches) and sets the dark theme
+# and Kite's fonts. libvulkan1 because GTK 4 links it (the same files as Mesa's); xkb-data because
+# GTK makes a US keymap from it when it starts, before Lumen sends its own, and crashes without.
+[gtk]
+title = "GTK 3 and 4"
+category = "System"
+debs = [
+    "libgtk-4-1", "libgtk-4-common", "libgtk-3-0t64", "libgtk-3-common",
+    "gtk-4-examples", "gtk-3-examples",
+    "libgdk-pixbuf-2.0-0", "librsvg2-common",
+    "adwaita-icon-theme", "hicolor-icon-theme", "gsettings-desktop-schemas", "fontconfig-config",
+    "libvulkan1", "xkb-data", "shared-mime-info",
+]
+script = "gtk/build.sh"
+tools = ["gtk-update-icon-cache"]
+run = "/usr/bin/gtk4-widget-factory"
+about = "The toolkit most Linux desktop apps use, versions 3 and 4, for apps built with either."
+icon = "oxygen:preferences-desktop"
+
+# The two GTK demos in the Apps menu (GTK brings them; these only add the entries).
+[gtk3-demo]
+title = "GTK 3 Demo"
+category = "Apps"
+version = "1.0"
+depends = ["gtk"]
+run = "/usr/bin/gtk3-demo"
+about = "What GTK 3 can do, one example at a time: for trying apps built with GTK 3."
+icon = "oxygen:preferences-desktop"
+
+[gtk4-demo]
+title = "GTK 4 Demo"
+category = "Apps"
+version = "1.0"
+depends = ["gtk"]
+run = "/usr/bin/gtk4-demo"
+about = "What GTK 4 can do, one example at a time: for trying apps built with GTK 4."
+icon = "oxygen:preferences-desktop"
+
+# D-Bus, the message bus desktop programs talk to each other (and to the system) over. When this is
+# installed, init starts the system bus at boot (/run/dbus/system_bus_socket, as messagebus), and
+# Lumen a session bus at login ($XDG_RUNTIME_DIR/bus, giving apps DBUS_SESSION_BUS_ADDRESS). (libdbus itself comes the way other packages bring it: a copy of the
+# build machine's, so the file is the same in all of them.) Play lists who's on the bus.
+[dbus]
+title = "D-Bus"
+category = "System"
+debs = ["dbus-daemon", "dbus-bin", "dbus-session-bus-common", "dbus-system-bus-common"]
+run = "/usr/bin/dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames"
+terminal = true
+about = "The message bus desktop programs talk to each other over: a session bus at login."
+icon = "oxygen:preferences-desktop"
+
+# dconf, where GSettings keeps what people change (GTK's and Budgie's settings, among others):
+# the GIO module that makes it GSettings' store, the service that writes it (started by D-Bus when
+# asked for), the dconf command, and GLib's own commands (gsettings, gdbus, gio). dconf/build.sh
+# makes GIO's module list and puts in the two GLib commands Ubuntu ships as links into GLib.
+[dconf]
+title = "dconf"
+category = "System"
+debs = ["dconf-gsettings-backend", "dconf-service", "dconf-cli", "libglib2.0-bin"]
+depends = ["dbus"]
+script = "dconf/build.sh"
+run = "/usr/bin/dconf dump /"
+terminal = true
+about = "Where desktop settings are kept, so what people change stays changed."
+icon = "oxygen:preferences-desktop"
+
+# libpeas, the plugin loader GNOME-style apps use: libpeas 2 (Budgie 10.10's applets) and libpeas 1
+# (older apps), with their introspection data. libpeas/build.sh adds peas-check, which loads a small
+# C plugin through libpeas 2 the way Budgie loads an applet, and says whether it worked.
+[libpeas]
+title = "libpeas"
+category = "System"
+debs = ["libpeas-2-0", "gir1.2-peas-2", "libpeas-1.0-0", "gir1.2-peas-1.0", "libpeas-common", "gir1.2-glib-2.0"]
+depends = ["gtk"]
+script = "libpeas/build.sh"
+tools = ["libpeas-2-dev", "libglib2.0-dev"]
+run = "/usr/bin/peas-check"
+terminal = true
+about = "The plugin loader apps like Budgie use for their add-ons, versions 1 and 2."
+icon = "oxygen:preferences-desktop"
+
+# Budgie 10.10, the desktop, built from its release (budgie/build.sh) on libxfce4windowing 4.20,
+# which it needs newer than Ubuntu 24.04's. For now it's for trying its panel inside Lumen
+# (`budgie-panel`, or from the Apps menu): Lumen has the two protocols it docks and lists windows
+# with (wlr-layer-shell, wlr-foreign-toplevel-management).
+[budgie]
+title = "Budgie"
+category = "System"
+version = "10.10.4"
+depends = ["gtk", "dbus", "dconf", "libpeas"]
+# The introspection data of what Budgie is built on: the panel loads its own (Budgie-3.0) at start,
+# for its applets, and that needs these.
+debs = [
+    "gir1.2-gtk-3.0", "gir1.2-gtklayershell-0.1", "gir1.2-pango-1.0", "gir1.2-freedesktop",
+    "gir1.2-gdkpixbuf-2.0", "gir1.2-harfbuzz-0.0", "gir1.2-atk-1.0",
+]
+script = "budgie/build.sh"
+build_deps = [
+    "meson", "ninja-build", "valac", "pkg-config", "gettext", "intltool", "sassc", "python3",
+    "gobject-introspection", "libgirepository1.0-dev", "libgirepository-2.0-dev",
+    "libgtk-3-dev", "libglib2.0-dev", "libgee-0.8-dev", "libpeas-2-dev", "uuid-dev",
+    "libgstreamer1.0-dev", "libcairo2-dev", "libgtk-layer-shell-dev", "libgtop2-dev", "libnotify-dev",
+    "libgnome-desktop-3-dev", "gsettings-desktop-schemas-dev", "gnome-settings-daemon-dev",
+    "libaccountsservice-dev", "libcanberra-dev", "libcanberra-gtk3-dev", "libupower-glib-dev",
+    "libpulse-dev", "libasound2-dev", "libwnck-3-dev", "libdisplay-info-dev", "libwayland-dev",
+    "libwayland-bin", "wayland-protocols", "libx11-dev", "libxml2-utils",
+    "gnome-settings-daemon-common", "mutter-common",   # settings schemas Budgie reads
+]
+run = "/usr/bin/budgie-panel"
+about = "The Budgie desktop's panel, menu and applets, for trying inside Lumen."
+icon = "oxygen:preferences-desktop"
+
+# Flatpak, the app store format most Linux desktop apps ship in, with bubblewrap, the sandbox it
+# runs every app in (Kite's kernel gives it a mount table of its own, a user namespace and seccomp:
+# see docs/details.md for what isn't kept apart yet), and xdg-dbus-proxy, which lets an app reach
+# only the D-Bus names it's allowed. GnuPG checks what's downloaded is what the remote signed, and
+# dash runs the scripts Flatpak runs after an install (see flatpak/build.sh).
+[flatpak]
+title = "Flatpak"
+category = "System"
+debs = ["flatpak", "bubblewrap", "xdg-dbus-proxy", "gpg", "gpgconf", "dash"]
+script = "flatpak/build.sh"
+build_deps = ["patchelf"]
+# (gtk: for gdk-pixbuf and dconf, which Flatpak checks app icons and reads settings with.)
+depends = ["dbus", "dconf", "gtk"]
+run = "/usr/bin/flatpak list"
+terminal = true
+about = "Apps from Flathub and other Flatpak remotes, each in a sandbox of its own."
+icon = "oxygen:system-software-install"

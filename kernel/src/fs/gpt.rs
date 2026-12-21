@@ -1,11 +1,14 @@
-//! Reading GPT partition tables (what the installer writes): which partition has a given name.
+//! Reading GPT partition tables (what the installer writes): which partition has a given name, or
+//! where a partition with a given number starts.
 
 use crate::drivers::virtio_blk;
+use alloc::string::String;
 use alloc::vec;
+use alloc::vec::Vec;
 
-/// The partition named `name` on disk `disk`: its number (from 1) and first sector. None if the
-/// disk has no GPT or no such partition.
-pub fn find(disk: usize, name: &str) -> Option<(usize, u64)> {
+/// Every used partition on disk `disk`: (its number from 1, its first sector, its name). None if
+/// the disk has no GPT.
+fn partitions(disk: usize) -> Option<Vec<(usize, u64, String)>> {
     let mut header = [0u8; 512];
     virtio_blk::read(disk, 1, &mut header).ok()?;
     if &header[..8] != b"EFI PART" {
@@ -21,6 +24,7 @@ pub fn find(disk: usize, name: &str) -> Option<(usize, u64)> {
     }
     let mut table = vec![0u8; (count * size).next_multiple_of(512)];
     virtio_blk::read(disk, entries_lba, &mut table).ok()?;
+    let mut out = Vec::new();
     for i in 0..count {
         let entry = &table[i * size..(i + 1) * size];
         if entry[..16].iter().all(|&b| b == 0) {
@@ -28,9 +32,19 @@ pub fn find(disk: usize, name: &str) -> Option<(usize, u64)> {
         }
         // The name: 36 UTF-16LE code units from byte 56.
         let units = (0..36).map(|k| u16::from_le_bytes([entry[56 + 2 * k], entry[57 + 2 * k]])).take_while(|&u| u != 0);
-        if units.eq(name.encode_utf16()) {
-            return Some((i + 1, u64_at(entry, 32)));
-        }
+        let name = char::decode_utf16(units).map(|c| c.unwrap_or('?')).collect();
+        out.push((i + 1, u64_at(entry, 32), name));
     }
-    None
+    Some(out)
+}
+
+/// The partition named `name` on disk `disk`: its number (from 1) and first sector. None if the
+/// disk has no GPT or no such partition.
+pub fn find(disk: usize, name: &str) -> Option<(usize, u64)> {
+    partitions(disk)?.into_iter().find(|p| p.2 == name).map(|p| (p.0, p.1))
+}
+
+/// The first sector of partition `number` (from 1) on disk `disk`.
+pub fn first_sector(disk: usize, number: usize) -> Option<u64> {
+    partitions(disk)?.into_iter().find(|p| p.0 == number).map(|p| p.1)
 }

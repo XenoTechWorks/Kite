@@ -24,6 +24,7 @@ display=(-display "${DISPLAY_BACKEND:-gtk}")
 boot=(-cdrom "$root/out/kite.iso")
 disk=()
 text=0
+words=() # for the kernel's command line
 # The UEFI firmware for QEMU, where distributions put it.
 find_ovmf() {
     local f
@@ -39,7 +40,8 @@ fi
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --text)
-            display=(-display none -fw_cfg name=opt/kite/cmdline,string=text)
+            display=(-display none)
+            words+=(text)
             text=1
             shift ;;
         --uefi)
@@ -118,6 +120,9 @@ if [[ -f "$root/out/software/index" ]] && ! (exec 3<>/dev/tcp/127.0.0.1/8086) 2>
     server=$!
     trap 'kill $server 2>/dev/null' EXIT
 fi
+# Without it Software uses Kite's packages on GitHub.
+if [[ -f "$root/out/software/index" ]]; then words+=(software=http://10.0.2.2:8086/); fi
+if (( ${#words[@]} )); then display+=(-fw_cfg "name=opt/kite/cmdline,string=${words[*]}"); fi
 # KVM when this machine lets us use it (much faster: OpenGL and Vulkan are drawn by the
 # processor), else QEMU's emulation. On Ubuntu: sudo usermod -aG kvm $USER, then log in again.
 # -cpu max works with both: without it QEMU's default qemu64 hides SSE4/AVX from the guest.

@@ -46,8 +46,9 @@ pub struct OpenFile {
     pub handle: Handle,
     pub offset: Mutex<u64>,
     pub flags: Mutex<u32>,
-    /// The absolute path it was opened with (for *at() calls relative to a directory fd).
-    pub path: String,
+    /// The absolute path it was opened with (for *at() calls relative to a directory fd). It
+    /// changes only when pivot_root moves what it's in (`set_path`).
+    pub path: Mutex<String>,
 }
 
 impl OpenFile {
@@ -56,7 +57,15 @@ impl OpenFile {
         if let Handle::Node(node) = &handle {
             node.opened();
         }
-        Arc::new(OpenFile { handle, offset: Mutex::new(0), flags: Mutex::new(flags), path })
+        Arc::new(OpenFile { handle, offset: Mutex::new(0), flags: Mutex::new(flags), path: Mutex::new(path) })
+    }
+
+    pub fn path(&self) -> String {
+        self.path.lock().clone()
+    }
+
+    pub fn set_path(&self, path: String) {
+        *self.path.lock() = path;
     }
 
     pub fn pipe(pipe: &Arc<Pipe>, write: bool) -> Arc<OpenFile> {
@@ -68,7 +77,7 @@ impl OpenFile {
             Handle::PipeRead(pipe.clone())
         };
         let flags = if write { 1 } else { 0 };
-        Arc::new(OpenFile { handle, offset: Mutex::new(0), flags: Mutex::new(flags), path: String::from("pipe:") })
+        Arc::new(OpenFile { handle, offset: Mutex::new(0), flags: Mutex::new(flags), path: Mutex::new(String::from("pipe:")) })
     }
 }
 
@@ -82,9 +91,10 @@ impl Drop for OpenFile {
                 // Closed: watchers hear whether it was open for writing. (O_PATH isn't an open.)
                 const O_PATH: u32 = 0o10000000;
                 let flags = *self.flags.get_mut();
-                if flags & O_PATH == 0 && self.path.starts_with('/') {
+                let path = self.path.get_mut();
+                if flags & O_PATH == 0 && path.starts_with('/') {
                     let mask = if flags & 3 != 0 { notify::IN_CLOSE_WRITE } else { notify::IN_CLOSE_NOWRITE };
-                    notify::path_changed(&self.path, mask);
+                    notify::path_changed(path, mask);
                 }
                 // Last: a file deleted while open goes now (ext2).
                 node.closed();
