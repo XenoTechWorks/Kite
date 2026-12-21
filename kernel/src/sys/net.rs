@@ -403,6 +403,8 @@ pub fn getsockname(fd: i32, at: u64, len_at: u64) -> SysResult {
         Sock::Datagram(s) => *s.port.lock(),
         Sock::Stream(c) => tcp::local_port(&c),
         Sock::UnixStream(s) => return write_unix_addr(at, len_at, unix::stream_name(&s).as_ref()).map(|_| 0),
+        // A netlink socket's address is its process's id.
+        Sock::UnixDatagram(d) if d.netlink => return write_netlink_addr(at, len_at, proc::current().tgid).map(|_| 0),
         Sock::UnixDatagram(d) => return write_unix_addr(at, len_at, unix::datagram_name(&d).as_ref()).map(|_| 0),
     };
     write_addr(at, len_at, crate::net::config().ip, port)?;
@@ -460,6 +462,16 @@ enum Sender {
     None,
     Inet(Ip, u16),
     Unix(Option<Name>),
+    /// A netlink socket's answers come from the kernel (struct sockaddr_nl, port id 0).
+    Netlink,
+}
+
+/// A struct sockaddr_nl: AF_NETLINK, padding, the port id, no multicast groups.
+fn write_netlink_addr(at: u64, len_at: u64, port_id: u32) -> Result<(), Errno> {
+    let mut addr = [0u8; 12];
+    addr[0..2].copy_from_slice(&16u16.to_le_bytes());
+    addr[4..8].copy_from_slice(&port_id.to_le_bytes());
+    write_sockaddr(at, len_at, &addr)
 }
 
 fn write_sender(at: u64, len_at: u64, sender: &Sender) -> Result<(), Errno> {
@@ -467,6 +479,7 @@ fn write_sender(at: u64, len_at: u64, sender: &Sender) -> Result<(), Errno> {
         Sender::None => Ok(()),
         Sender::Inet(ip, port) => write_addr(at, len_at, *ip, *port),
         Sender::Unix(name) => write_unix_addr(at, len_at, name.as_ref()),
+        Sender::Netlink => write_netlink_addr(at, len_at, 0),
     }
 }
 
@@ -500,7 +513,8 @@ fn recv_on(file: &OpenFile, sock: &Sock, buf: &mut [u8], flags: u32) -> Result<(
         }
         Sock::UnixDatagram(d) => {
             let got = unix::recv(d, buf, nonblocking(file, flags), flags & MSG_PEEK != 0)?;
-            Ok((if flags & MSG_TRUNC != 0 { got.full } else { got.len }, Sender::Unix(got.from), got.files))
+            let from = if d.netlink { Sender::Netlink } else { Sender::Unix(got.from) };
+            Ok((if flags & MSG_TRUNC != 0 { got.full } else { got.len }, from, got.files))
         }
     }
 }

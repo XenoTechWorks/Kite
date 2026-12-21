@@ -450,7 +450,9 @@ impl Node {
         match &self.kind {
             Kind::Dir(entries) => {
                 let node = match new {
-                    New::File(mode) => Node::file(Vec::new(), mode),
+                    // In memory pages, not the kernel's heap (a fixed 256 MiB, much of it the boot
+                    // archive): /tmp can hold big files, and mapping one shared shares its pages.
+                    New::File(mode) => Node::new(Kind::Memory(Mutex::new(memfile::MemFile::new())), mode),
                     New::Dir(mode) => {
                         let d = Node::dir();
                         *d.mode.lock() = mode & 0o7777;

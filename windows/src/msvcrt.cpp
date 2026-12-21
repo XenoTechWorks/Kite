@@ -590,6 +590,94 @@ WINAPI void crt__amsg_exit(int code) {
     process::exit(255);
 }
 
+// wctype("alpha") and friends: the class bits iswctype tests (Microsoft's _UPPER, _LOWER...).
+WINAPI uint16_t crt_wctype(const char *name) {
+    static const struct { const char *name; uint16_t bits; } classes[] = {
+        {"alnum", 0x104}, {"alpha", 0x103}, {"blank", 0x48}, {"cntrl", 0x20}, {"digit", 0x4}, {"graph", 0x117},
+        {"lower", 0x2}, {"print", 0x157}, {"punct", 0x10}, {"space", 0x8}, {"upper", 0x1}, {"xdigit", 0x80},
+    };
+    for (auto &c : classes)
+        if (strcmp(c.name, name) == 0) return c.bits;
+    return 0;
+}
+WINAPI int crt__configthreadlocale(int) { return 2; }  // _DISABLE_PER_THREAD_LOCALE: there's one locale
+WINAPI void crt__lock_file(WinFile *) {}
+WINAPI void crt__unlock_file(WinFile *) {}
+WINAPI size_t crt_strnlen(const char *s, size_t n) { return strnlen(s, n); }
+WINAPI char *crt__strdup(const char *s) { return s ? strdup(s) : nullptr; }
+WINAPI int crt__get_errno(int *out) {
+    if (!out) return 22;  // EINVAL
+    *out = win_errno;
+    return 0;
+}
+WINAPI int crt__set_errno(int value) {
+    win_errno = value;
+    return 0;
+}
+WINAPI double crt_frexp(double x, int *e) { return frexp(x, e); }
+WINAPI void *crt__aligned_malloc(size_t size, size_t alignment) {
+    void *p = nullptr;
+    if (alignment < sizeof(void *)) alignment = sizeof(void *);
+    return posix_memalign(&p, alignment, size ? size : 1) == 0 ? p : nullptr;
+}
+WINAPI void crt__aligned_free(void *p) { free(p); }
+WINAPI int crt_rand_s(unsigned *out) {
+    if (!out) return 22;
+    return getentropy(out, sizeof *out) == 0 ? 0 : 22;
+}
+// Wide strings: UTF-16 code units.
+WINAPI size_t crt_wcsnlen(const char16_t *s, size_t n) {
+    size_t i = 0;
+    while (i < n && s[i]) i++;
+    return i;
+}
+WINAPI int crt_wcscmp(const char16_t *a, const char16_t *b) {
+    while (*a && *a == *b) a++, b++;
+    return *a < *b ? -1 : *a > *b;
+}
+WINAPI char16_t *crt_wcscpy(char16_t *d, const char16_t *s);  // (below)
+WINAPI char16_t *crt_wcscat(char16_t *d, const char16_t *s) {
+    char16_t *end = d;
+    while (*end) end++;
+    crt_wcscpy(end, s);
+    return d;
+}
+WINAPI size_t crt_mbsrtowcs(char16_t *d, const char **src, size_t n, void *) {
+    const char *s = *src;
+    size_t i = 0;
+    for (; !d || i < n; i++) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        if (d) d[i] = c;
+        if (!c) {
+            if (d) *src = nullptr;
+            return i;
+        }
+    }
+    *src = s + i;
+    return i;
+}
+
+// Wide and multibyte characters in the "C" locale, the only one there is: a byte is the character
+// of the same number (what libstdc++'s streams ask, through ctype<wchar_t>).
+WINAPI size_t crt_wcrtomb(char *s, char16_t wc, void *) {
+    if (!s) return 1;
+    if (wc > 0xFF) {
+        win_errno = 42;  // EILSEQ
+        return static_cast<size_t>(-1);
+    }
+    *s = static_cast<char>(wc);
+    return 1;
+}
+WINAPI size_t crt_mbrtowc(char16_t *pwc, const char *s, size_t n, void *) {
+    if (!s) return 0;
+    if (n == 0) return static_cast<size_t>(-2);
+    unsigned char c = static_cast<unsigned char>(*s);
+    if (pwc) *pwc = c;
+    return c ? 1 : 0;
+}
+WINAPI unsigned crt_btowc(int c) { return c < 0 || c > 0xFF ? 0xFFFF : static_cast<unsigned>(c); }  // WEOF
+WINAPI int crt_wctob(unsigned wc) { return wc > 0xFF ? -1 : static_cast<int>(wc); }
+
 }  // extern "C"
 
 #define EXPORT(name) {#name, reinterpret_cast<void *>(&crt_##name)}
@@ -597,6 +685,11 @@ WINAPI void crt__amsg_exit(int code) {
 
 namespace {
 const Export exports[] = {
+    EXPORT(btowc), EXPORT(mbrtowc), EXPORT(wcrtomb), EXPORT(wctob),
+    EXPORT(wctype), EXPORT(_configthreadlocale), EXPORT(_lock_file), EXPORT(_unlock_file), EXPORT(strnlen),
+    EXPORT(_strdup), EXPORT(_get_errno), EXPORT(_set_errno), EXPORT(frexp), EXPORT(_aligned_malloc),
+    EXPORT(_aligned_free), EXPORT(rand_s), EXPORT(wcsnlen), EXPORT(wcscmp), EXPORT(wcscat),
+    EXPORT(mbsrtowcs),
     EXPORT(__C_specific_handler), EXPORT(___lc_codepage_func), EXPORT(___mb_cur_max_func), EXPORT(__getmainargs),
     DATA(__initenv, initenv), EXPORT(__iob_func), EXPORT(__set_app_type), EXPORT(__setusermatherr),
     EXPORT(_amsg_exit), EXPORT(_cexit), DATA(_commode, commode), EXPORT(_errno), EXPORT(_exit),
@@ -1063,6 +1156,36 @@ WINAPI int ucrt__set_new_mode(int) { return 0; }
 WINAPI void *ucrt__set_invalid_parameter_handler(void *) { return nullptr; }
 WINAPI int ucrt__crt_atexit(Callback f) { return crt_atexit(f); }
 WINAPI int ucrt__crt_at_quick_exit(Callback) { return 0; }
+// A DLL's own atexit list (mingw's and Microsoft's CRT keep one per DLL, run when it unloads or the
+// program ends): three pointers, the first entry, one past the last, and the end of the space.
+struct OnexitTable {
+    Callback *first, *last, *end;
+};
+WINAPI int ucrt__initialize_onexit_table(OnexitTable *t) {
+    if (!t) return -1;
+    if (!t->first) t->first = t->last = t->end = nullptr;
+    return 0;
+}
+WINAPI int ucrt__register_onexit_function(OnexitTable *t, Callback f) {
+    if (!t) return -1;
+    if (t->last == t->end) {
+        size_t used = t->last - t->first, room = used ? used * 2 : 8;
+        auto grown = static_cast<Callback *>(realloc(t->first, room * sizeof(Callback)));
+        if (!grown) return -1;
+        t->first = grown, t->last = grown + used, t->end = grown + room;
+    }
+    *t->last++ = f;
+    return 0;
+}
+WINAPI int ucrt__execute_onexit_table(OnexitTable *t) {
+    if (!t) return -1;
+    Callback *first = t->first, *last = t->last;
+    t->first = t->last = t->end = nullptr;  // (what runs now may register more: those go in a new list)
+    while (last > first)
+        if (Callback f = *--last) f();
+    free(first);
+    return 0;
+}
 WINAPI int ucrt__initterm_e(int(WINAPI **begin)(), int(WINAPI **end)()) {
     for (auto f = begin; f < end; f++)
         if (*f)
@@ -1111,6 +1234,7 @@ const Export ucrt_exports[] = {
     UCRT(__p__commode), UCRT(__p__environ), UCRT(__p__fmode), UCRT(__p__wenviron), UCRT(__stdio_common_vfprintf),
     UCRT(__stdio_common_vfwprintf), UCRT(__stdio_common_vsprintf), UCRT(__timezone), UCRT(__tzname),
     UCRT(_configure_narrow_argv), UCRT(_configure_wide_argv), UCRT(_crt_at_quick_exit), UCRT(_crt_atexit),
+    UCRT(_execute_onexit_table), UCRT(_initialize_onexit_table), UCRT(_register_onexit_function),
     UCRT(_fileno), UCRT(_get_initial_narrow_environment), UCRT(_initialize_narrow_environment),
     UCRT(_initialize_wide_environment), UCRT(_initterm_e), UCRT(_invalid_parameter_noinfo),
     UCRT(_invalid_parameter_noinfo_noreturn), UCRT(_isatty), UCRT(_seh_filter_exe), UCRT(_set_app_type),

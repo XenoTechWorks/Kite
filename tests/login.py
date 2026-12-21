@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 
-from machine import ROOT, Machine, read_png
+from machine import ROOT, Machine, read_png, fresh_disk
 
 results = []
 out = os.environ.get("OUT")
@@ -93,7 +93,7 @@ def desktop_up(m, name):
 
 fd, disk = tempfile.mkstemp(suffix=".img")
 os.close(fd)
-shutil.copyfile(os.path.join(ROOT, "out/disk.img"), disk)
+fresh_disk(disk)
 try:
     with Machine(disk=disk, scratch_disk=False, desktop=True) as m:
         time.sleep(4)

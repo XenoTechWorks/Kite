@@ -23,7 +23,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(__file__))
-from machine import ROOT, Machine  # noqa: E402
+from machine import ROOT, Machine, fresh_disk  # noqa: E402
 
 out = os.path.join(ROOT, "out", "screenshots", datetime.date.today().isoformat())
 os.makedirs(out, exist_ok=True)
@@ -51,7 +51,7 @@ def check_system_bus(m, when):
 # A disk of its own, so the second boot finds what the first installed.
 fd, disk = tempfile.mkstemp(suffix=".img")
 os.close(fd)
-shutil.copyfile(os.path.join(ROOT, "out/disk.img"), disk)
+fresh_disk(disk)
 
 with Machine(disk=disk, scratch_disk=False, desktop=True, software=True) as m:
     mid = m.run("cat /etc/machine-id")

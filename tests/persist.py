@@ -9,13 +9,13 @@ import subprocess
 import sys
 import tempfile
 
-from machine import ROOT, Machine
+from machine import ROOT, Machine, fresh_disk
 
 
 def main():
     fd, disk = tempfile.mkstemp(suffix=".img")
     os.close(fd)
-    shutil.copyfile(os.path.join(ROOT, "out/disk.img"), disk)
+    fresh_disk(disk)
     results = []
     try:
         with Machine(disk=disk, scratch_disk=False) as m:

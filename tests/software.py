@@ -16,7 +16,7 @@ import shutil
 import sys
 import tempfile
 
-from machine import Machine, ROOT
+from machine import Machine, ROOT, fresh_disk
 
 results = []
 
@@ -28,7 +28,7 @@ def check(name, ok, detail=""):
 
 fd, disk = tempfile.mkstemp(suffix=".img")
 os.close(fd)
-shutil.copyfile(os.path.join(ROOT, "out/disk.img"), disk)
+fresh_disk(disk)
 try:
     with Machine(disk=disk, scratch_disk=False, software=True) as m:
         out = m.run("pkg available", timeout=60)

@@ -1034,6 +1034,23 @@ pub fn user_fault(frame: &mut TrapFrame, name: &str) {
             }
         }
     }
+    // Running code from a page that isn't there is almost never meant (a program's own code
+    // vanishing would be a kernel bug): say so, with what the page tables held, even when the
+    // program catches the signal itself (Go does, and only prints its own report).
+    if frame.vector == 14 && frame.error & 0x11 == 0x10 {
+        let addr = cpu::read_cr2();
+        let e = p.space().entries(addr);
+        crate::log!(
+            "pid {} ({}): ran code at {:#x}, which isn't mapped (page tables: {:#x} {:#x} {:#x} {:#x})",
+            p.tgid,
+            p.name,
+            addr,
+            e[0],
+            e[1],
+            e[2],
+            e[3]
+        );
+    }
     use signal::{SIGBUS, SIGFPE, SIGILL, SIGTRAP};
     let sig = match frame.vector {
         0 | 16 | 19 => SIGFPE,

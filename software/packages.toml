@@ -413,6 +413,49 @@ run = "/usr/bin/budgie-panel"
 about = "The Budgie desktop's panel, menu and applets, for trying inside Lumen."
 icon = "oxygen:preferences-desktop"
 
+# foot, a fast Wayland terminal: real fonts (Kite's JetBrains Mono, through fontconfig), true
+# colour, Unicode and emoji, scrollback, selecting and pasting with the mouse, and tabs' worth of
+# windows (Ctrl+Shift+N). GTK brings fontconfig's settings and the cursors.
+[foot]
+title = "foot"
+category = "Apps"
+depends = ["gtk"]
+debs = ["foot", "foot-terminfo"]
+run = "/usr/bin/foot"
+about = "A fast terminal for the desktop, with real fonts, colour, scrollback and copy and paste."
+icon = "oxygen:utilities-terminal"
+
+[foot.files]
+"etc/xdg/foot/foot.ini" = """# foot's settings for Kite (copy to ~/.config/foot/foot.ini to change them).
+font=JetBrains Mono:size=11
+pad=10x8
+term=foot
+
+[scrollback]
+lines=10000
+
+[colors]
+alpha=0.97
+background=181c24
+foreground=dcdfe4
+regular0=1d2129
+regular1=e06c75
+regular2=98c379
+regular3=e5c07b
+regular4=61afef
+regular5=c678dd
+regular6=56b6c2
+regular7=dcdfe4
+bright0=5c6370
+bright1=ff7b86
+bright2=b5e890
+bright3=ffd68a
+bright4=82c4ff
+bright5=de9bf0
+bright6=7fd8e2
+bright7=ffffff
+"""
+
 # Flatpak, the app store format most Linux desktop apps ship in, with bubblewrap, the sandbox it
 # runs every app in (Kite's kernel gives it a mount table of its own, a user namespace and seccomp:
 # see docs/details.md for what isn't kept apart yet), and xdg-dbus-proxy, which lets an app reach

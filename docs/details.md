@@ -17,7 +17,9 @@ it, see the [README](../README.md).
 - Programs: static Linux binaries, static-PIE, and **dynamically linked** ones through their own
   `ld-linux-x86-64.so.2` and `libc.so.6`. `#!` scripts too.
 - Files: a VFS layer like Linux's, with an in-memory file system (like tmpfs) filled from a
-  Linux-style initramfs (`cpio`), **ext2 on a virtio disk** (read and write: the whole of `/` on an
+  Linux-style initramfs (`cpio`; files made later, in `/tmp` say, are kept in memory pages
+  rather than the kernel's heap, so they can be big, and mapping one shared shares its pages),
+  **ext2 on a virtio disk** (read and write: the whole of `/` on an
   installed system, `/root` when the ISO finds a disk, so your files survive reboots), `mount` and
   `umount`, `/dev/null`, `/dev/zero`, `/dev/urandom`, `/dev/tty` and pipes.
   The disk is made by the real `mkfs.ext2`, and Linux's `e2fsck` checks it stays consistent. A disk
@@ -151,8 +153,12 @@ for software written for Linux to just work: `curl` is Ubuntu's own binary, and 
 resolver finds names through `/etc/resolv.conf`. A `SOCK_DGRAM` socket on `IPPROTO_ICMP` is how
 `ping` works without being root, as on Linux. `user/src/lib/net.zig` wraps it all for our tools.
 
-- `kernel/src/drivers/virtio_net.rs` is the card: one queue of buffers for it to fill, one of
-  frames to send, collected on each timer tick.
+- `kernel/src/drivers/virtio_net.rs` is the card: one queue of 256 buffers for it to fill, one of
+  frames to send. The card raises its interrupt (its PCI line, through the PIC, level-triggered)
+  when frames arrive, so they're dealt with at once: about 75 MB/s from the build machine, where
+  waiting for the next timer tick held downloads to 6 MB/s. The timer still polls it too.
+- A NETLINK_ROUTE socket answers what devices and addresses there are (`lo`, and `eth0` once the
+  network is up), as glibc asks before each name lookup (`kernel/src/net/netlink.rs`).
 - `kernel/src/net/` is the stack. ARP learns addresses and holds a packet back until it knows
   where to send it; IP, ICMP and UDP are each about a screenful.
 - `kernel/src/net/tcp.rs` is TCP: the handshake both ways, a send buffer resent from the oldest
@@ -637,7 +643,8 @@ the shell:
 
 ```sh
 pkg available           # what there is
-pkg get neverball       # download and install it (and whatever it depends on)
+pkg get neverball       # download and install it (and whatever it depends on): it says what it
+                        # will install and how much, then a progress bar for each, and the time
 neverball               # (games go in /usr/games, which is on PATH)
 pkg remove neverball
 ```
@@ -741,6 +748,12 @@ panel is at the top, Budgie's along the bottom):
 pkg get budgie
 budgie-panel &       # from a terminal in Lumen
 ```
+
+Lumen starts D-Bus's session bus for its programs as soon as the `dbus` package is there, also
+when it's installed after logging in. Kite's apps, and every app installed with Software, have a
+`.desktop` file (`/usr/share/applications/kite-*.desktop`, made by `build.sh` and
+`software/build.py`), so Budgie's menu lists them; Lumen puts Flatpak's folders in
+`XDG_DATA_DIRS`, so Flatpak's apps are there too.
 
 Its default layout comes up: the app menu, notifications, sound, the clock and power. What isn't
 there yet: services Budgie talks to but Kite doesn't have (UPower for the battery,
@@ -876,7 +889,9 @@ git clone --depth=1 --branch=v11.2.1-binary https://codeberg.org/Limine/Limine.g
 make -C ~/tools/limine
 
 ./build.sh            # out/kite.iso
-./run.sh              # boot it in a QEMU window (serial log: out/serial.log)
+./run.sh              # boot it in a QEMU window (serial log: out/serial.log), with out/disk.img:
+                      # your files and installed packages, as you left them
+./run.sh --fresh      # the same with a new, empty home disk, thrown away afterwards
 ./run.sh --uefi       # the same through UEFI firmware and our own bootloader (needs OVMF: ovmf or edk2-ovmf)
 ./run.sh --vscode     # screen in a browser tab (VSCodium: Simple Browser) through noVNC in out/novnc
 ./run.sh --text       # no window, no desktop: use the shell right here, over the serial port

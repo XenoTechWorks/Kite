@@ -3,10 +3,12 @@
 
 use super::cpu::{inb, outb};
 use super::idt::TrapFrame;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 
 pub const TIMER_HZ: u64 = 100;
 static TICKS: AtomicU64 = AtomicU64::new(0);
+/// The lines drivers asked for (`unmask`), one bit each, kept when `init` sets the PIC up.
+static DEVICE_IRQS: AtomicU16 = AtomicU16::new(0);
 
 /// Timer ticks since boot (TIMER_HZ per second).
 pub fn ticks() -> u64 {
@@ -43,14 +45,33 @@ pub fn init() {
         outb(0x21, 0x01);
         outb(0xA1, 0x01);
         // Unmask timer (0), keyboard (1), cascade (2), COM1 (4) and the mouse (12).
-        outb(0x21, !0b1_0111);
-        outb(0xA1, !(1 << 4));
+        // (And any a driver turned on before this: see `unmask`.)
+        let extra = DEVICE_IRQS.load(Ordering::Relaxed);
+        outb(0x21, !(0b1_0111 | extra as u8));
+        outb(0xA1, !(1 << 4 | (extra >> 8) as u8));
 
         // PIT channel 0, rate generator.
         let divisor = (1_193_182 / TIMER_HZ) as u16;
         outb(0x43, 0x34);
         outb(0x40, divisor as u8);
         outb(0x40, (divisor >> 8) as u8);
+    }
+}
+
+/// Lets IRQ `irq` (0..15) through the PIC, for a PCI device that says when something happened.
+/// PCI interrupts hold their line up until the driver answers: the PIC is told to go by that level
+/// (the ELCR, ports 0x4D0 and 0x4D1), not wait for an edge a line that's already up never makes.
+pub fn unmask(irq: u8) {
+    DEVICE_IRQS.fetch_or(1 << irq | if irq >= 8 { 1 << 2 } else { 0 }, Ordering::Relaxed);
+    unsafe {
+        let port = if irq >= 8 { 0x4D1 } else { 0x4D0 };
+        outb(port, inb(port) | 1 << (irq % 8));
+        if irq >= 8 {
+            outb(0xA1, inb(0xA1) & !(1 << (irq - 8)));
+            outb(0x21, inb(0x21) & !(1 << 2)); // the second PIC reaches the first through 2
+        } else {
+            outb(0x21, inb(0x21) & !(1 << irq));
+        }
     }
 }
 
@@ -78,7 +99,8 @@ pub fn handle(frame: &mut TrapFrame) {
                 crate::tty::input(&[byte]);
             }
         }
-        _ => {}
+        // (A PCI device's line may be shared: each driver checks whether it was its own.)
+        _ => crate::drivers::virtio_net::interrupt(irq),
     }
     unsafe {
         if irq >= 8 {

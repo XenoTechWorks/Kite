@@ -171,39 +171,166 @@ fn findInIndex(name: []const u8) ?software.Package {
     return null;
 }
 
-/// Installs a package, after whatever it depends on that isn't installed yet.
+/// Installs a package, after whatever it depends on that isn't installed yet. On a terminal it
+/// says what it's going to do first, then shows each download as a bar, and how long it all took;
+/// with --progress (Software's window) and into a file it writes plain lines instead.
 fn get(name: []const u8, report: bool) u8 {
-    return getWithDependencies(name, report, 0);
+    var plan = Plan{};
+    if (!plan.add(name, true, 0)) return 1;
+    var ui = Ui{ .fancy = !report and onTerminal(), .count = plan.n };
+    if (ui.fancy) ui.header(&plan);
+    const start = nowMs();
+    for (plan.names[0..plan.n], 0..) |each, i| {
+        if (!ui.fancy and i + 1 < plan.n) rt.out.print("{s} needs {s} first.\n", .{ name, each });
+        ui.at = i;
+        if (getOne(each, report, &ui) != 0) return 1;
+    }
+    if (ui.fancy and plan.n > 1) {
+        var tbuf: [16]u8 = undefined;
+        rt.out.print("\x1b[1mDone:\x1b[0m {d} packages in {s}.\n", .{ plan.n, seconds(&tbuf, nowMs() - start) });
+    }
+    return 0;
 }
 
-fn getWithDependencies(name: []const u8, report: bool, depth: usize) u8 {
-    if (depth > 8) {
-        rt.err.print("pkg: {s}: its dependencies go round in a circle\n", .{name});
-        return 1;
-    }
-    if (findInIndex(name)) |p| {
-        var deps = software.dependencies(p);
-        while (deps.next()) |dep| {
-            if (software.isInstalled(dep)) continue;
-            rt.out.print("{s} needs {s} first.\n", .{ name, dep });
-            if (getWithDependencies(dep, report, depth + 1) != 0) return 1;
+/// What `get` will install, in order: what each needs (not installed yet) before it.
+const Plan = struct {
+    names: [48][]const u8 = undefined,
+    n: usize = 0,
+
+    fn add(self: *Plan, name: []const u8, asked: bool, depth: usize) bool {
+        if (depth > 8) {
+            rt.err.print("pkg: {s}: its dependencies go round in a circle\n", .{name});
+            return false;
         }
+        for (self.names[0..self.n]) |n| if (std.mem.eql(u8, n, name)) return true;
+        if (!asked and software.isInstalled(name)) return true;
+        if (findInIndex(name)) |p| {
+            var deps = software.dependencies(p);
+            while (deps.next()) |dep| if (!self.add(dep, false, depth + 1)) return false;
+        }
+        if (self.n == self.names.len) return true;
+        self.names[self.n] = name;
+        self.n += 1;
+        return true;
     }
-    return getOne(name, report);
+};
+
+/// The terminal's view of `get`: a line per package, redrawn in place while it downloads.
+const Ui = struct {
+    fancy: bool,
+    count: usize,
+    at: usize = 0,
+    name: []const u8 = "",
+    started: i64 = 0,
+    drawn: i64 = 0,
+    size: usize = 0,
+
+    fn header(self: *Ui, plan: *const Plan) void {
+        _ = self;
+        var total: usize = 0;
+        for (plan.names[0..plan.n]) |n| total += if (findInIndex(n)) |p| p.size else 0;
+        var mbuf: [24]u8 = undefined;
+        const last = plan.names[plan.n - 1];
+        if (plan.n == 1) {
+            rt.out.print("\x1b[1mInstalling {s}\x1b[0m ({s} to download)\n", .{ last, megabytes(&mbuf, total) });
+        } else {
+            rt.out.print("\x1b[1mInstalling {s}\x1b[0m and {d} packages it needs ({s} to download):\n  \x1b[2m", .{ last, plan.n - 1, megabytes(&mbuf, total) });
+            for (plan.names[0 .. plan.n - 1], 0..) |n, i| rt.out.print("{s}{s}", .{ if (i > 0) ", " else "", n });
+            rt.out.write("\x1b[0m\n");
+        }
+        rt.out.flush();
+    }
+
+    /// "  ○ gtk      [██████░░░░]  58%  26.7 of 46.1 MB  62.0 MB/s"
+    fn progress(context: *anyopaque, got: usize, total: ?usize) void {
+        const self: *Ui = @ptrCast(@alignCast(context));
+        const now = nowMs();
+        const all = total orelse 0;
+        if (now - self.drawn < 100 and got != all) return;
+        self.drawn = now;
+        const width = 24;
+        const filled = if (all > 0) @min(width, got * width / all) else 0;
+        rt.out.print("\r\x1b[K  \x1b[36m○\x1b[0m {s: <12} \x1b[36m", .{self.name});
+        for (0..width) |i| rt.out.write(if (i < filled) "█" else "░");
+        var a: [24]u8 = undefined;
+        var b: [24]u8 = undefined;
+        var c: [24]u8 = undefined;
+        const elapsed: usize = @intCast(@max(now - self.started, 1));
+        const percent = if (all > 0) got * 100 / all else 0;
+        rt.out.print("\x1b[0m {d: >3}%  {s} of {s}  \x1b[2m{s}/s\x1b[0m", .{
+            percent, megabytes(&a, got), megabytes(&b, all), megabytes(&c, got * 1000 / elapsed),
+        });
+        rt.out.flush();
+    }
+
+    fn installing(self: *Ui) void {
+        rt.out.print("\r\x1b[K  \x1b[36m○\x1b[0m {s: <12} installing…", .{self.name});
+        rt.out.flush();
+    }
+
+    fn done(self: *Ui) void {
+        var a: [24]u8 = undefined;
+        var t: [16]u8 = undefined;
+        rt.out.print("\r\x1b[K  \x1b[32m●\x1b[0m Installed {s}.  \x1b[2m{s} in {s}\x1b[0m\n", .{
+            self.name, megabytes(&a, self.size), seconds(&t, nowMs() - self.started),
+        });
+        rt.out.flush();
+    }
+
+    fn failed(self: *Ui) void {
+        rt.out.print("\r\x1b[K  \x1b[31m×\x1b[0m {s}\n", .{self.name});
+        rt.out.flush();
+    }
+};
+
+fn onTerminal() bool {
+    var termios: [60]u8 = undefined;
+    return sys.check(sys.syscall3(sys.nr.ioctl, 1, 0x5401, @intFromPtr(&termios))) == .ok; // TCGETS
 }
 
-fn getOne(name: []const u8, report: bool) u8 {
+fn nowMs() i64 {
+    var ts: extern struct { sec: i64, nsec: i64 } = .{ .sec = 0, .nsec = 0 };
+    _ = sys.syscall2(sys.nr.clock_gettime, 1, @intFromPtr(&ts)); // CLOCK_MONOTONIC
+    return ts.sec * 1000 + @divTrunc(ts.nsec, 1_000_000);
+}
+
+/// "46.1 MB" (or "820 KB").
+fn megabytes(buf: []u8, bytes: usize) []const u8 {
+    if (bytes < 1_000_000) return std.fmt.bufPrint(buf, "{d} KB", .{bytes / 1000}) catch "";
+    return std.fmt.bufPrint(buf, "{d}.{d} MB", .{ bytes / 1_000_000, bytes / 100_000 % 10 }) catch "";
+}
+
+/// "7.1 s"
+fn seconds(buf: []u8, ms: i64) []const u8 {
+    const m: u64 = @intCast(@max(ms, 0));
+    return std.fmt.bufPrint(buf, "{d}.{d} s", .{ m / 1000, m / 100 % 10 }) catch "";
+}
+
+fn getOne(name: []const u8, report: bool, ui: *Ui) u8 {
     if (!software.validName(name)) {
         rt.err.print("pkg: {s}: not a package name\n", .{name});
         return 1;
     }
     var reporter = Reporter{};
-    const progress: ?http.Progress = if (report) .{ .context = &reporter, .report = Reporter.report } else null;
-    rt.out.print("Downloading {s}...\n", .{name});
-    rt.out.flush();
+    ui.name = name;
+    ui.started = nowMs();
+    ui.drawn = 0;
+    const progress: ?http.Progress = if (report)
+        .{ .context = &reporter, .report = Reporter.report }
+    else if (ui.fancy)
+        .{ .context = ui, .report = Ui.progress }
+    else
+        null;
+    if (!ui.fancy) {
+        rt.out.print("Downloading {s}...\n", .{name});
+        rt.out.flush();
+    }
     var pbuf: [600]u8 = undefined;
-    const sha256 = if (findInIndex(name)) |p| p.sha256 else "";
+    const found = findInIndex(name);
+    const sha256 = if (found) |p| p.sha256 else "";
+    ui.size = if (found) |p| p.size else 0;
     const path = software.download(name, sha256, &pbuf, progress) catch |e| {
+        if (ui.fancy) ui.failed();
         rt.err.print("pkg: can't download {s}: {s}\n", .{ name, switch (e) {
             error.NotFound => "the server has no package by that name",
             error.WrongFile => "what came isn't what the list of packages says it should be",
@@ -212,9 +339,12 @@ fn getOne(name: []const u8, report: bool) u8 {
         return 1;
     };
     defer file.remove(path.ptr);
-    rt.out.print("Installing {s}...\n", .{name});
-    rt.out.flush();
+    if (ui.fancy) ui.installing() else {
+        rt.out.print("Installing {s}...\n", .{name});
+        rt.out.flush();
+    }
     const linked = software.installFile(name, path.ptr) catch |e| {
+        if (ui.fancy) ui.failed();
         rt.err.print("pkg: can't install {s}: {s}\n", .{ name, switch (e) {
             error.NotAPackage => "the download isn't a package",
             error.CantWrite => "it couldn't be written (is the disk full?)",
@@ -222,8 +352,10 @@ fn getOne(name: []const u8, report: bool) u8 {
         } });
         return 1;
     };
-    if (linked.taken > 0) rt.out.print("({d} of its files were already there, from something else)\n", .{linked.taken});
-    rt.out.print("Installed {s}.\n", .{name});
+    if (ui.fancy) ui.done() else {
+        if (linked.taken > 0) rt.out.print("({d} of its files were already there, from something else)\n", .{linked.taken});
+        rt.out.print("Installed {s}.\n", .{name});
+    }
     return 0;
 }
 

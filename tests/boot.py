@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 
-from machine import ROOT, Machine, read_png
+from machine import ROOT, Machine, read_png, fresh_disk
 
 results = []
 
@@ -61,7 +61,7 @@ def bar_shown(m):
 # Two boots from one copy of the disk: the setting from the first is there in the second.
 fd, disk = tempfile.mkstemp(suffix=".img")
 os.close(fd)
-shutil.copyfile(os.path.join(ROOT, "out/disk.img"), disk)
+fresh_disk(disk)
 try:
     with Machine(disk=disk, scratch_disk=False, desktop=True) as m:
         # The splash is up until the login screen shows its wallpaper (which takes a few seconds to

@@ -334,6 +334,32 @@ def paragraph(fields):
     return "".join(f"{k}: {v}\n" for k, v in fields)
 
 
+def desktop_entry(name, spec, tree):
+    """usr/share/applications/kite-NAME.desktop, so other desktops' menus (Budgie's) list it too:
+    started the way Lumen's panel starts it, with the icon Software shows. (Debian's own
+    .desktop files are left out: they name programs where the package doesn't put them.)"""
+    def quoted(arg):  # the Desktop Entry spec's quoting, for an argument with spaces in it
+        return '"' + "".join("\\" + c if c in '"`$\\' else c for c in arg) + '"'
+    run = spec["run"]
+    if spec.get("terminal"):
+        command = "/bin/terminal -e " + quoted(run)
+    else:
+        command = "/bin/fresh -c " + quoted(run)
+    path = os.path.join(tree, "usr/share/applications", f"kite-{name}.desktop")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write("[Desktop Entry]\nType=Application\n"
+                f"Name={spec['title']}\nComment={spec['about'].splitlines()[0]}\n"
+                f"Exec={command.replace('%', '%%')}\nIcon=/var/lib/software/{name}/.package/icon.png\n"
+                f"Terminal=false\nCategories={desktop_category(spec['category'])};\n")
+
+
+def desktop_category(category):
+    """Software's category as a freedesktop.org main category."""
+    return {"Games": "Game", "Graphics": "Graphics", "Internet": "Network", "Sound & Video": "AudioVideo",
+            "Apps": "Utility"}.get(category, "System")
+
+
 def write_package(name, tree, info, links, icon_path):
     """NAME.tar.gz: the tree, plus .package/, owned by root, in a fixed order (same input, same bytes)."""
     buf = io.BytesIO()
@@ -380,6 +406,9 @@ def main():
             if dep not in built:
                 fail(f"{name} depends on {dep}, which has to come before it in packages.toml")
         built[name] = build(name, spec, sdl, built)
+    for name, spec in catalog.items():
+        if spec.get("run"):
+            desktop_entry(name, spec, built[name][0])
     base = stage_paths()
     files = {name: files_under(tree) for name, (tree, _) in built.items()}
 

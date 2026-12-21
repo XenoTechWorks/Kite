@@ -48,6 +48,12 @@ impl Device {
         self.write32(0x04, command | 0b110);
     }
 
+    /// Lets it raise its (INTx) interrupt: clears the command register's "interrupt disable".
+    pub fn allow_interrupts(&self) {
+        let command = self.read32(0x04) & 0xFFFF;
+        self.write32(0x04, command & !(1 << 10));
+    }
+
     /// The physical address a memory BAR points at.
     pub fn bar(&self, index: u8) -> u64 {
         let offset = 0x10 + index * 4;

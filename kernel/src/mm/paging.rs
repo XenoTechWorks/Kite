@@ -251,6 +251,22 @@ impl AddressSpace {
         true
     }
 
+    /// The page-table entries on the way to `va` (PML4, PDPT, PD, PT), 0 past a missing one: for
+    /// saying what was there when a program faults where it shouldn't.
+    pub fn entries(&self, va: u64) -> [u64; 4] {
+        let mut out = [0; 4];
+        let mut t = table(self.pml4);
+        for (i, level) in (0..4).rev().enumerate() {
+            let e = t[index(va, level)];
+            out[i] = e;
+            if e & PRESENT == 0 || (level > 0 && e & HUGE != 0) || level == 0 {
+                break;
+            }
+            t = table(e & ADDRESS_MASK);
+        }
+        out
+    }
+
     /// (physical page, flags) for a mapped address.
     pub fn translate(&self, va: u64) -> Option<(u64, u64)> {
         let e = self.entry(va, false)?;

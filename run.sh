@@ -2,7 +2,10 @@
 # Boots out/kite.iso in QEMU. The screen opens in a QEMU window; the serial log (kernel
 # messages + a second terminal) goes to out/serial.log (or this terminal with SERIAL=stdio).
 #
-#   ./run.sh                     window: the login screen, then the desktop (Lumen)
+#   ./run.sh                     window: the login screen, then the desktop (Lumen), with the home
+#                                disk (out/disk.img) as you left it: your files and installed packages
+#   ./run.sh --fresh             the same with a brand-new home disk, as on a first boot (thrown
+#                                away when QEMU ends; out/disk.img isn't touched)
 #   ./run.sh --uefi              the same with UEFI firmware, so Kite's own bootloader starts it (else Limine does)
 #   ./run.sh --vscode            screen in a browser tab (VSCodium Simple Browser) via noVNC
 #   ./run.sh --text              no window, no desktop: the shell runs right here over the serial port
@@ -34,6 +37,9 @@ find_ovmf() {
     echo "No UEFI firmware for QEMU: install ovmf (Ubuntu) or edk2-ovmf (Arch, Fedora), or set OVMF" >&2
     return 1
 }
+# What to undo when this script ends (servers it started, a fresh disk).
+cleanup=()
+trap 'for c in "${cleanup[@]}"; do eval "$c"; done' EXIT
 if [[ -f "$root/out/disk.img" ]]; then
     disk=(-drive "file=$root/out/disk.img,if=none,id=home,format=raw" -device virtio-blk-pci,drive=home,disable-legacy=on)
 fi
@@ -43,6 +49,14 @@ while [[ $# -gt 0 ]]; do
             display=(-display none)
             words+=(text)
             text=1
+            shift ;;
+        --fresh)
+            # Made as build.sh makes out/disk.img (4 GiB, sparse), from the same starting files.
+            fresh="$(mktemp "$root/out/fresh-disk-XXXXXX.img")"
+            cleanup+=("rm -f '$fresh'")
+            mkfs.ext2 -q -F -L home -d "$root/disk" "$fresh" 4096M
+            disk=(-drive "file=$fresh,if=none,id=home,format=raw" -device virtio-blk-pci,drive=home,disable-legacy=on)
+            echo "A fresh home disk (thrown away afterwards; out/disk.img is kept as it is)"
             shift ;;
         --uefi)
             ovmf="$(find_ovmf)"
@@ -63,7 +77,7 @@ while [[ $# -gt 0 ]]; do
             display=(-display none -vnc localhost:0,websocket=5700)
             python3 -m http.server 6080 --bind 127.0.0.1 --directory "$root/out/novnc" >/dev/null 2>&1 &
             web_pid=$!
-            trap 'kill $web_pid 2>/dev/null' EXIT
+            cleanup+=("kill $web_pid 2>/dev/null")
             echo "Open in VSCodium (Ctrl+Shift+P > Simple Browser: Show):"
             echo "  http://localhost:6080/vnc.html?autoconnect=1&port=5700&resize=scale"
             shift ;;
@@ -118,7 +132,7 @@ fi
 if [[ -f "$root/out/software/index" ]] && ! (exec 3<>/dev/tcp/127.0.0.1/8086) 2>/dev/null; then
     python3 -m http.server 8086 --bind 127.0.0.1 --directory "$root/out/software" >/dev/null 2>&1 &
     server=$!
-    trap 'kill $server 2>/dev/null' EXIT
+    cleanup+=("kill $server 2>/dev/null")
 fi
 # Without it Software uses Kite's packages on GitHub.
 if [[ -f "$root/out/software/index" ]]; then words+=(software=http://10.0.2.2:8086/); fi

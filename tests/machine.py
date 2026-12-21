@@ -30,8 +30,9 @@ def ovmf():
 class Machine:
     def __init__(self, disk=None, scratch_disk=True, forward=(), desktop=False, extra_disks=(), uefi_disk=None, smp=None,
                  software=False, uefi=False, monitor=None, account=None):
-        """disk: a disk image to attach (default: out/disk.img when it exists). With scratch_disk,
-        a copy is used, so tests don't change the real one. forward: (host port, guest port) pairs,
+        """disk: a disk image to attach (default: a fresh home disk, made as build.sh makes
+        out/disk.img, so what someone installed on theirs doesn't change what tests see). With
+        scratch_disk, a copy is used, so tests don't change the real one. forward: (host port, guest port) pairs,
         so something on this machine can connect to a server inside the guest. desktop: boot
         to the login screen as a user would; otherwise the kernel command line gets `text` (through QEMU's
         fw_cfg) and the screen stays the console. extra_disks: more disk images (vdb, vdc...),
@@ -45,9 +46,12 @@ class Machine:
         self.output = b""
         self._scratch = None
         self._server = serve_software() if software else None
-        if disk is None and uefi_disk is None and os.path.exists(os.path.join(ROOT, "out/disk.img")):
-            disk = os.path.join(ROOT, "out/disk.img")
-        if disk and scratch_disk:
+        if disk is None and uefi_disk is None:
+            fd, self._scratch = tempfile.mkstemp(suffix=".img")
+            os.close(fd)
+            fresh_disk(self._scratch)
+            disk = self._scratch
+        elif disk and scratch_disk:
             fd, self._scratch = tempfile.mkstemp(suffix=".img")
             os.close(fd)
             shutil.copyfile(disk, self._scratch)
@@ -61,7 +65,9 @@ class Machine:
             boot = ["-bios", ovmf()]
             disk = uefi_disk
         cpus = smp or int(os.environ.get("KITE_SMP", "2"))
-        args = ["qemu-system-x86_64", "-M", "q35", "-m", "1G", "-smp", str(cpus), *boot,
+        # KITE_KVM=1: with KVM, as run.sh (the processors really run at once); KITE_MEM: memory.
+        accel = ["-accel", "kvm", "-cpu", "max"] if os.environ.get("KITE_KVM") == "1" else []
+        args = ["qemu-system-x86_64", "-M", "q35", *accel, "-m", os.environ.get("KITE_MEM", "1G"), "-smp", str(cpus), *boot,
                 "-serial", "stdio", "-display", "none", "-no-reboot",
                 "-monitor", f"unix:{self._monitor},server,nowait",
                 "-qmp", f"unix:{self._monitor}-qmp,server,nowait"]
@@ -130,7 +136,9 @@ class Machine:
         """At the login screen: types a password (key names; none for an account without one) for
         the account it offers, and waits for the desktop. True if it came."""
         deadline = time.time() + 60
-        while "greeter" not in (self.run("cat /proc/3/status") or "") and time.time() < deadline:
+        # (Usually pid 3, but services init starts first, like D-Bus's system bus, come before it.)
+        look = "cat " + " ".join(f"/proc/{pid}/comm" for pid in range(2, 12)) + " 2>/dev/null"
+        while "greeter" not in (self.run(look) or "") and time.time() < deadline:
             time.sleep(1)
         time.sleep(3)
         for key in (*keys, "ret"):
@@ -232,11 +240,17 @@ class Machine:
         self.close()
 
 
+def fresh_disk(path):
+    """Makes a home disk at `path` as build.sh makes out/disk.img for a first boot (4 GiB, sparse)."""
+    subprocess.run(["mkfs.ext2", "-q", "-F", "-L", "home", "-d", os.path.join(ROOT, "disk"), path, "4096M"], check=True)
+
+
 SOFTWARE_PORT = 8086  # the guest reaches it at 10.0.2.2 (QEMU's user network)
 
 
 def serve_software():
-    """Serves out/software over HTTP on this machine's loopback, in a background thread."""
+    """Serves out/software over HTTP on this machine's loopback, in a background thread. None if
+    something serves that port already (run.sh, for a Kite someone is using): that's used."""
     import functools
     import http.server
     import threading
@@ -248,7 +262,10 @@ def serve_software():
         def log_message(self, *args):
             pass
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", SOFTWARE_PORT), functools.partial(Quiet, directory=folder))
+    try:
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", SOFTWARE_PORT), functools.partial(Quiet, directory=folder))
+    except OSError:
+        return None
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 

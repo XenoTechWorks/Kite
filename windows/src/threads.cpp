@@ -231,6 +231,10 @@ WINAPI BOOL k32_GetExitCodeThread(HANDLE h, DWORD *code) {
 }
 
 WINAPI HANDLE k32_GetCurrentThread() { return reinterpret_cast<HANDLE>(-2); }
+// Every thread runs at normal priority (winpthreads asks when it starts a thread); setting one is
+// accepted and changes nothing.
+WINAPI int k32_GetThreadPriority(HANDLE) { return 0; }  // THREAD_PRIORITY_NORMAL
+WINAPI BOOL k32_SetThreadPriority(HANDLE, int) { return 1; }
 
 WINAPI DWORD k32_GetThreadId(HANDLE h) {
     if (h == reinterpret_cast<HANDLE>(-2)) return static_cast<DWORD>(current_tid());
@@ -364,7 +368,7 @@ namespace {
 const Export exports[] = {
     EXPORT(CreateEventA), EXPORT(CreateEventW), EXPORT(CreateMutexA), EXPORT(CreateMutexW), EXPORT(CreateThread),
     EXPORT(DeleteCriticalSection), EXPORT(EnterCriticalSection), EXPORT(ExitThread), EXPORT(GetCurrentThread),
-    EXPORT(GetExitCodeThread), EXPORT(GetThreadId), EXPORT(InitializeConditionVariable), EXPORT(InitializeCriticalSection),
+    EXPORT(GetExitCodeThread), EXPORT(GetThreadId), EXPORT(GetThreadPriority), EXPORT(SetThreadPriority), EXPORT(InitializeConditionVariable), EXPORT(InitializeCriticalSection),
     EXPORT(InitializeCriticalSectionAndSpinCount), EXPORT(SleepConditionVariableCS), EXPORT(WakeAllConditionVariable),
     EXPORT(WakeConditionVariable),
     EXPORT(LeaveCriticalSection), EXPORT(ReleaseMutex), EXPORT(ResetEvent), EXPORT(ResumeThread), EXPORT(SetEvent),

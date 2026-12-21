@@ -53,7 +53,10 @@ ln -s ../sbin "$stage/usr/sbin"
 for program in init fresh ls cat echo uname fileops glance clock textclock widgets calc files edit textedit eyes gzip tar zip pkg users ping ifconfig host nc doom terminal greeter lumen power install admin pictures software sysmon settings desktop-settings play head tail printf; do
     dest="$stage/bin/$program"
     [[ $program == init ]] && dest="$stage/sbin/init"
-    "$zig" build-exe "$root/user/src/$program.zig" -target x86_64-linux-none -O ${ZIG_MODE:-ReleaseSmall} -fstrip \
+    # Most are built small; what unpacks packages is built fast (a third quicker at gzip).
+    mode="${ZIG_MODE:-ReleaseSmall}"
+    [[ $program == pkg || $program == gzip || $program == tar ]] && mode="${ZIG_MODE:-ReleaseFast}"
+    "$zig" build-exe "$root/user/src/$program.zig" -target x86_64-linux-none -O $mode -fstrip \
         -fsingle-threaded --name "$program" -femit-bin="$dest" --cache-dir "$root/user/.zig-cache" \
         --global-cache-dir "$HOME/.cache/zig"
 done
@@ -396,6 +399,30 @@ loader="$out/BOOTX64.EFI"
     -Mmenu-font="$root/boot/menu-font.bin" -Msplash-font="$root/kernel/src/splash-font.bin" \
     -Mmark="$root/kernel/src/kite.bin" \
     --name BOOTX64 -femit-bin="$loader" --cache-dir "$root/user/.zig-cache" --global-cache-dir "$HOME/.cache/zig"
+# Kite's apps as .desktop files, so other desktops' menus (Budgie's) list them as Lumen's panel
+# does (go/cmd/panel: its catalog), with the icon it shows (Papirus, else Oxygen).
+apps="$stage/usr/share/applications"
+rm -rf "$apps"
+mkdir -p "$apps"
+while IFS='|' read -r program title icon category; do
+    picture="/usr/share/icons/papirus/64x64/$icon.png"
+    [[ -f "$stage$picture" ]] || picture="/usr/share/icons/oxygen/64x64/$icon.png"
+    printf '[Desktop Entry]\nType=Application\nName=%s\nExec=/bin/%s\nIcon=%s\nTerminal=false\nCategories=%s;\n' \
+        "$title" "$program" "$picture" "$category" > "$apps/kite-$program.desktop"
+done <<'APPS'
+terminal|Terminal|utilities-terminal|System
+files|Files|system-file-manager|System
+textedit|Text Editor|accessories-text-editor|Utility
+calc|Calculator|accessories-calculator|Utility
+clock|Clock|clock|Utility
+polaris|Polaris|internet-web-browser|Network
+sketch|Sketch|applications-graphics|Graphics
+software|Software|system-software-install|System
+sysmon|System Monitor|utilities-system-monitor|System
+settings|Settings|preferences-system|Settings
+desktop-settings|Desktop Settings|preferences-desktop|Settings
+install|Install Kite|drive-harddisk|System
+APPS
 mkdir -p "$stage/usr/share/kite"
 cp "$loader" "$stage/usr/share/kite/BOOTX64.EFI"
 chmod 644 "$stage/usr/share/kite/BOOTX64.EFI"
@@ -439,12 +466,15 @@ mkdir -p "$iso/boot/limine" "$iso/EFI/BOOT"
 cp "$kernel" "$iso/boot/kernel"
 cp "$out/initramfs.cpio" "$iso/boot/initramfs.cpio"
 cp "$root/limine.conf" "$limine/limine-bios.sys" "$limine/limine-bios-cd.bin" "$iso/boot/limine/"
+cp "$root/boot/limine-wallpaper.jpg" "$iso/boot/limine/wallpaper.jpg"
 cp "$out/efi.img" "$iso/boot/efi.img"
 cp "$loader" "$iso/EFI/BOOT/"
 xorriso -as mkisofs -quiet -R -r -J -b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 \
     -boot-info-table -hfsplus -apm-block-size 2048 --efi-boot boot/efi.img \
-    -efi-boot-part --efi-boot-image --protective-msdos-label "$iso" -o "$out/kite.iso" 2>/dev/null
-"$limine/limine" bios-install "$out/kite.iso" 2>/dev/null
+    -efi-boot-part --efi-boot-image --protective-msdos-label "$iso" -o "$out/kite.iso.new" 2>/dev/null
+"$limine/limine" bios-install "$out/kite.iso.new" 2>/dev/null
+# Moved into place in one step: a Kite already running from the old one keeps reading that.
+mv -f "$out/kite.iso.new" "$out/kite.iso"
 
 step "Software's packages (out/software)"
 # Games and apps for Software to install, made from Ubuntu's packages (see software/packages.toml).

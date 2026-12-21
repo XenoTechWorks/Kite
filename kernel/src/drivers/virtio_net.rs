@@ -8,6 +8,7 @@
 
 use super::virtio::{self, Descriptor, Queue, WRITE, r8};
 use crate::mm::{PAGE_SIZE, frame, phys_to_virt};
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use spin::Mutex;
 
 /// The card tells us its address if it offers this.
@@ -16,7 +17,10 @@ const F_MAC: u32 = 1 << 5;
 const HEADER: usize = 12;
 /// Ethernet's biggest frame, plus the header, rounded to something tidy.
 const BUFFER: usize = 2048;
-const QUEUE_SIZE: u16 = 16;
+/// Slots in each queue (each ring still fits a page). The card is emptied on the 100 Hz timer, so
+/// this is how many frames can arrive between ticks: 256 of them, about 37 MB/s, where 16 held
+/// downloads to a few MB/s.
+const QUEUE_SIZE: u16 = 256;
 
 struct Net {
     rx: Queue,
@@ -34,6 +38,20 @@ struct Net {
 unsafe impl Send for Net {}
 
 static NET: Mutex<Option<Net>> = Mutex::new(None);
+/// The card's IRQ (0: none), and its interrupt status byte's address.
+static IRQ: AtomicU8 = AtomicU8::new(0);
+static ISR: AtomicU64 = AtomicU64::new(0);
+
+/// A PIC interrupt that isn't the timer's or the keyboard's: the card's, if it says it raised it.
+pub fn interrupt(irq: u8) {
+    if irq == 0 || IRQ.load(Ordering::Relaxed) != irq {
+        return;
+    }
+    let isr = ISR.load(Ordering::Relaxed) as *mut u8;
+    if !isr.is_null() && r8(isr, 0) & 1 != 0 {
+        poll();
+    }
+}
 
 /// Two buffers fit in a page, so one page serves two slots.
 fn buffer_pages(into: &mut [u64; QUEUE_SIZE as usize]) -> bool {
@@ -73,6 +91,14 @@ pub fn init() -> Option<crate::net::Mac> {
             *byte = r8(dev.config, i);
         }
     }
+    // Frames that arrive raise the card's interrupt, so they're dealt with at once rather than on
+    // the next timer tick (up to 10 ms later): that wait, with 64 KiB in flight at most, held a
+    // download to 6.4 MB/s. The timer still polls too, for a card whose line isn't routed.
+    let irq = dev.irq.zip(dev.isr());
+    if let Some((_, isr)) = irq {
+        net.rx.want_interrupts();
+        ISR.store(isr as u64, Ordering::Relaxed);
+    }
     // Hand the card every receive buffer to fill.
     for i in 0..net.rx.size {
         let at = net.rx_buffers[i as usize];
@@ -93,6 +119,11 @@ pub fn init() -> Option<crate::net::Mac> {
     );
     *NET.lock() = Some(net);
     crate::net::init(mac);
+    if let Some((irq, _)) = irq {
+        IRQ.store(irq, Ordering::Relaxed);
+        crate::arch::irq::unmask(irq);
+        crate::log!("virtio-net: interrupts on IRQ {irq}");
+    }
     Some(mac)
 }
 
@@ -130,6 +161,11 @@ pub fn send(frame_bytes: &[u8]) -> bool {
 
 /// Collects what arrived and hands each frame to the stack (called from the timer interrupt).
 pub fn poll() {
+    // (Answers the card's interrupt too, if it raised one: its line goes down.)
+    let isr = ISR.load(Ordering::Relaxed) as *mut u8;
+    if !isr.is_null() {
+        r8(isr, 0);
+    }
     loop {
         let mut copy = [0u8; BUFFER];
         let len;

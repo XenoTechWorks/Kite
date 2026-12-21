@@ -79,6 +79,10 @@ pub struct Device {
     pub config: *mut u8,
     /// The feature bits (0..31) both sides agreed on.
     pub features: u32,
+    /// Its interrupt (the PIC line the firmware gave it), and the status byte that says it
+    /// raised it (reading it lowers the line): for devices that want interrupts, not just polling.
+    pub irq: Option<u8>,
+    isr: Option<*mut u8>,
 }
 
 /// A queue: the descriptor table, the available ring (ours) and the used ring (the device's).
@@ -91,6 +95,11 @@ pub struct Queue {
 }
 
 impl Queue {
+    /// Has the device interrupt when it uses a buffer from this queue.
+    pub fn want_interrupts(&mut self) {
+        unsafe { self.avail.write_volatile(0) };
+    }
+
     /// Offers descriptor `head` to the device.
     pub fn offer(&mut self, head: u16) {
         use core::sync::atomic::{Ordering, fence};
@@ -131,9 +140,10 @@ pub fn start(ids: &[u16], name: &str, wanted: u32) -> Option<Device> {
 pub fn start_nth(ids: &[u16], name: &str, wanted: u32, nth: usize) -> Option<Device> {
     let dev = pci::devices().into_iter().filter(|d| d.vendor == 0x1AF4 && ids.contains(&d.device)).nth(nth)?;
     dev.enable();
+    dev.allow_interrupts(); // (each queue still stays quiet until its driver asks)
 
     // virtio's PCI capabilities say where each configuration structure lives.
-    let (mut common, mut notify, mut config, mut notify_multiplier) = (None, None, None, 0);
+    let (mut common, mut notify, mut config, mut notify_multiplier, mut isr) = (None, None, None, 0, None);
     dev.capabilities(|at, id| {
         if id != 0x09 {
             return;
@@ -149,6 +159,7 @@ pub fn start_nth(ids: &[u16], name: &str, wanted: u32, nth: usize) -> Option<Dev
                 notify = Some(region);
                 notify_multiplier = dev.read32(at + 16);
             }
+            3 => isr = Some(region),
             4 => config = Some(region),
             _ => {}
         }
@@ -177,7 +188,10 @@ pub fn start_nth(ids: &[u16], name: &str, wanted: u32, nth: usize) -> Option<Dev
         crate::log!("{name}: features not accepted");
         return None;
     }
-    Some(Device { common, notify_base, notify_multiplier, config, features })
+    // PCI's interrupt line register: 1..15 on the PIC (0xFF or 0: none routed).
+    let line = dev.read8(0x3C);
+    let irq = (isr.is_some() && (1..16).contains(&line)).then_some(line);
+    Some(Device { common, notify_base, notify_multiplier, config, features, irq, isr })
 }
 
 impl Device {
@@ -192,6 +206,8 @@ impl Device {
         w64(self.common, QUEUE_DEVICE, used);
         let notify_off = r16(self.common, QUEUE_NOTIFY_OFF) as usize;
         w16(self.common, QUEUE_ENABLE, 1);
+        // No interrupts unless the driver asks (`Queue::want_interrupts`): most are polled.
+        unsafe { (phys_to_virt(avail) as *mut u16).write_volatile(1) }; // VIRTQ_AVAIL_F_NO_INTERRUPT
         Some(Queue {
             size,
             desc: phys_to_virt(desc) as *mut Descriptor,
@@ -199,6 +215,12 @@ impl Device {
             used: phys_to_virt(used),
             notify: unsafe { self.notify_base.add(notify_off * self.notify_multiplier as usize) } as *mut u16,
         })
+    }
+
+    /// Where its interrupt status byte is: reading it says whether the device raised its
+    /// interrupt (bit 0: a queue was used), and lowers it again.
+    pub fn isr(&self) -> Option<*mut u8> {
+        self.isr
     }
 
     /// Done setting up: the device can start.
