@@ -906,6 +906,11 @@ For Vulkan, the launcher turns off our always-on present layer and enables both 
 MangoHud first: layers are called in the order they're enabled, and MangoHud has to draw before
 the present layer copies the picture to the window.
 
+MangoHud reads `/proc/self/map_files/` when it starts (and stops if it isn't there): a link per
+file mapping, named by its addresses, to the file. The kernel keeps the path with each file
+mapping it makes, and exec names the pages it copies the program and its dynamic linker into,
+which also puts their names and offsets in `/proc/<pid>/maps`.
+
 Our SDL video driver (`sdl2/SDL_kitevideo.c`) supplies both. For OpenGL, an `SDL_GLContext` is an
 OSMesa context bound to a buffer the size of the window, and swapping sends that buffer to the
 window like any other picture. Vulkan is trickier: lavapipe can draw, but it only *presents* to
@@ -1032,10 +1037,9 @@ python3 tests/software_app.py # Software: Install, Play, and the Apps menu's col
 
 Roughly in order; each step is checked by running a real program.
 
-1. **More of Linux for real tools**: hardware watchpoints (debug registers), `/proc/<pid>/maps`.
-   More CPUs work under one kernel lock; next, finer locks so the kernel itself runs in parallel,
-   threads of one program on several CPUs (TLB shootdowns), and device interrupts through the
-   I/O APIC.
+1. **More of Linux for real tools**: hardware watchpoints (debug registers). Threads of one program already run on several
+   CPUs (TLB shootdowns); next, finer locks so the kernel itself runs in parallel, and device
+   interrupts through the I/O APIC.
 2. **More disk**: Software's packages already live on the disk; next, the whole root file system
    on ext2 instead of the boot archive, interrupt-driven I/O, and AHCI for real PCs. And sound.
 3. **Run the targets**: fastfetch and git run; next then coreutils as a compatibility test.

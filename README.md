@@ -29,7 +29,7 @@ Kite runs in [QEMU](https://www.qemu.org), a virtual computer in a window, so it
 you're using.
 
 **The quick way:** download `kite.iso` from the
-[releases page](https://github.com/XenoTechWorks/KernelProject2/releases) and start it:
+[releases page](https://github.com/XenoTechWorks/Kite/releases) and start it:
 
 ```sh
 qemu-system-x86_64 -M q35 -m 2G -smp 4 -accel kvm -cpu max -cdrom kite.iso \
@@ -70,7 +70,7 @@ kept. Building it yourself gives you one.
 3. Build it and start it:
 
    ```sh
-   git clone https://github.com/XenoTechWorks/KernelProject2.git kite
+   git clone https://github.com/XenoTechWorks/Kite.git kite
    cd kite
    ./build.sh
    ./run.sh --uefi
@@ -81,7 +81,7 @@ kept. Building it yourself gives you one.
 - Kite is young, and made for fun and for learning. Don't keep anything on it you can't lose.
 - It's been tested in QEMU, not on real computers. If you try one anyway, switch Secure Boot off, and
   mind that **Install Kite erases the whole disk** you pick.
-- Kite used to be called KernelProject2, which is why this page's address still says so.
+- Kite used to be called KernelProject2: links with the old name still lead here.
 
 ## Finding your way around
 

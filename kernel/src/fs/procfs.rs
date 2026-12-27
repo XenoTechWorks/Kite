@@ -300,6 +300,7 @@ fn thread_dir(p: &proc::Process) -> Arc<Node> {
         ("cmdline".into(), file(p.cmdline.clone())),
         ("environ".into(), file(Vec::new())),
         ("maps".into(), Node::new(Kind::ProcMaps(p.tgid), 0o444)),
+        ("map_files".into(), map_files(p)),
         ("auxv".into(), file(p.auxv.clone())),
         ("mem".into(), {
             // Its own user's, like the process (the kernel checks who may trace it, too).
@@ -452,11 +453,33 @@ pub fn maps(pid: u32) -> Vec<u8> {
     let Some(p) = proc::get(pid) else { return Vec::new() };
     let Some(space) = p.mem.get().space.as_ref() else { return Vec::new() };
     let stack = proc::STACK_TOP - proc::STACK_LIMIT;
+    let files = space.file_maps();
     let mut text = String::new();
     for (start, end, perms) in space.regions() {
         let perms = core::str::from_utf8(&perms).unwrap_or("---p");
-        let name = if start >= stack && end <= proc::STACK_TOP { "[stack]" } else { "" };
-        let _ = core::fmt::Write::write_fmt(&mut text, format_args!( "{start:x}-{end:x} {perms} 00000000 00:00 0{}{name}\n", if name.is_empty() { "" } else { "                          " }));
+        // A run of pages with the same access, cut where a file mapping starts or ends, so each
+        // line is one file's (with its offset and path) or none's.
+        let mut at = start;
+        while at < end {
+            let file = files.iter().find(|f| f.0 <= at && at < f.1);
+            let (to, offset, name) = match file {
+                Some((s, e, offset, path)) => ((*e).min(end), offset + (at - s), path.to_string()),
+                None => {
+                    let next = files.iter().map(|f| f.0).filter(|&s| s > at).min().unwrap_or(end).min(end);
+                    let stack_name = if at >= stack && next <= proc::STACK_TOP { "[stack]" } else { "" };
+                    (next, 0, String::from(stack_name))
+                }
+            };
+            let pad = if name.is_empty() { "" } else { "                          " };
+            let _ = core::fmt::Write::write_fmt(&mut text, format_args!("{at:x}-{to:x} {perms} {offset:08x} 00:00 0{pad}{name}\n"));
+            at = to;
+        }
     }
     text.into_bytes()
+}
+
+/// /proc/<pid>/map_files: a link per file mapping, "start-end", to the file mapped there.
+fn map_files(p: &proc::Process) -> Arc<Node> {
+    let Some(space) = p.mem.get().space.as_ref() else { return dir(Vec::new()) };
+    dir(space.file_maps().into_iter().map(|(start, end, _, path)| (format!("{start:x}-{end:x}"), path_link(&path))).collect())
 }

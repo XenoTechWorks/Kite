@@ -64,7 +64,9 @@ struct Loaded {
     base: u64,
 }
 
-fn load_segments(space: &mut AddressSpace, data: &[u8], base_hint: u64) -> Result<Loaded, Errno> {
+/// Copies the ELF's PT_LOAD segments into `space`; `file` (the file and its path) names them in
+/// /proc/<pid>/maps.
+fn load_segments(space: &mut AddressSpace, data: &[u8], base_hint: u64, file: (&Arc<fs::Node>, &str)) -> Result<Loaded, Errno> {
     if data.len() < 64 || &data[..4] != b"\x7fELF" || data[4] != 2 || data[5] != 1 || u16_at(data, 18) != 62 {
         return Err(ENOEXEC);
     }
@@ -85,6 +87,7 @@ fn load_segments(space: &mut AddressSpace, data: &[u8], base_hint: u64) -> Resul
     let mut phdr = 0;
     let mut end = 0;
     let mut interp = None;
+    let mut named_to = 0; // (two segments may share a page: each page is named once)
     for i in 0..phnum {
         let h = phoff + i * phentsize;
         let kind = u32_at(data, h);
@@ -111,6 +114,14 @@ fn load_segments(space: &mut AddressSpace, data: &[u8], base_hint: u64) -> Resul
                 map_merged(space, vaddr, vaddr + memsz, page_flags)?;
                 poke(space, vaddr, &data[offset..offset + filesz])?;
                 end = end.max(vaddr + memsz);
+                // The pages with the file's bytes (not the zeroed rest, like .bss) carry its name.
+                let from = (vaddr & !(PAGE_SIZE - 1)).max(named_to);
+                let to = (vaddr + filesz as u64).next_multiple_of(PAGE_SIZE);
+                if from < to {
+                    let file_offset = (offset as u64 + from).saturating_sub(vaddr);
+                    space.name_range(from, to, file.0.clone(), file_offset, file.1.into());
+                    named_to = to;
+                }
             }
             PT_INTERP => {
                 let raw = &data[offset..offset + filesz];
@@ -187,7 +198,7 @@ fn load_depth(path: &str, args: &[String], env: &[String], depth: u32) -> Result
     }
 
     let mut space = AddressSpace::new().ok_or(ENOMEM)?;
-    let program = load_segments(&mut space, &data, PROGRAM_BASE)?;
+    let program = load_segments(&mut space, &data, PROGRAM_BASE, (&node, path))?;
     let mut entry = program.entry;
     let mut interp_base = 0;
     if let Some(interp_path) = &program.interp {
@@ -196,7 +207,7 @@ fn load_depth(path: &str, args: &[String], env: &[String], depth: u32) -> Result
             return Err(ENOEXEC);
         }
         let interp_data = interp_node.read_all()?;
-        let interp = load_segments(&mut space, &interp_data, INTERP_BASE)?;
+        let interp = load_segments(&mut space, &interp_data, INTERP_BASE, (&interp_node, interp_path))?;
         if interp.interp.is_some() {
             return Err(ELIBBAD);
         }

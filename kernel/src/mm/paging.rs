@@ -117,7 +117,8 @@ fn index(va: u64, level: u32) -> usize {
 pub struct AddressSpace {
     pub pml4: u64,
     /// File mappings, by start address, for reading in their pages as they're first touched.
-    /// Pages already read, or unmapped since, don't look here any more.
+    /// Pages already read don't look here any more; the record stays until the range is unmapped,
+    /// naming the file for /proc/<pid>/maps and map_files.
     files: BTreeMap<u64, FileMap>,
 }
 
@@ -127,6 +128,8 @@ struct FileMap {
     end: u64,
     node: Arc<crate::fs::Node>,
     offset: u64,
+    /// The file's path when it was mapped.
+    path: Arc<str>,
 }
 
 impl AddressSpace {
@@ -242,7 +245,7 @@ impl AddressSpace {
 
     /// Maps [start, end) to `node` from `offset`, each page read in when it's first touched
     /// (`materialize`), with access `flags`. The range must be unmapped.
-    pub fn map_file(&mut self, start: u64, end: u64, flags: u64, node: Arc<crate::fs::Node>, offset: u64) -> bool {
+    pub fn map_file(&mut self, start: u64, end: u64, flags: u64, node: Arc<crate::fs::Node>, offset: u64, path: Arc<str>) -> bool {
         self.forget_files(start, end);
         let mut va = start;
         while va < end {
@@ -250,8 +253,21 @@ impl AddressSpace {
             *e = RESERVED | FILE | (flags & !PRESENT);
             va += PAGE_SIZE;
         }
-        self.files.insert(start, FileMap { end, node, offset });
+        self.files.insert(start, FileMap { end, node, offset, path });
         true
+    }
+
+    /// Records that [start, end), already filled in (exec copies a program in), shows `node` from
+    /// `offset`: only for its name in /proc/<pid>/maps and map_files (and for madvise, which
+    /// reads such a page from the file again). The range must not overlap another file mapping.
+    pub fn name_range(&mut self, start: u64, end: u64, node: Arc<crate::fs::Node>, offset: u64, path: Arc<str>) {
+        self.forget_files(start, end);
+        self.files.insert(start, FileMap { end, node, offset, path });
+    }
+
+    /// The file mappings: (start, end, offset in the file, path), in address order.
+    pub fn file_maps(&self) -> Vec<(u64, u64, u64, Arc<str>)> {
+        self.files.iter().map(|(&start, m)| (start, m.end, m.offset, m.path.clone())).collect()
     }
 
     /// Drops the file mappings' records for [start, end), keeping the parts outside it.
@@ -260,10 +276,10 @@ impl AddressSpace {
         for k in hit {
             let m = self.files.remove(&k).unwrap();
             if k < start {
-                self.files.insert(k, FileMap { end: start, node: m.node.clone(), offset: m.offset });
+                self.files.insert(k, FileMap { end: start, node: m.node.clone(), offset: m.offset, path: m.path.clone() });
             }
             if m.end > end {
-                self.files.insert(end, FileMap { end: m.end, offset: m.offset + (end - k), node: m.node });
+                self.files.insert(end, FileMap { end: m.end, offset: m.offset + (end - k), node: m.node, path: m.path });
             }
         }
     }

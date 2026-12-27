@@ -20,10 +20,12 @@ still there.
 4. Updates over the network, without an ISO (the end of section 1). Mind the power going while the
    boot partition is rewritten: without an ISO at hand nothing would start the computer.
 5. Themes (section 3).
-6. The GitHub repository is called Kite now: the website and README still link to its old name
-   (GitHub sends those on).
+6. ~~The GitHub repository is called Kite now: the website and README still link to its old name.~~
+   Done December 26, 2026: they link to github.com/XenoTechWorks/Kite.
 7. (December 25, 2026) Firefox runs: Mozilla's ESR, sandboxed, loading pages, with the mouse and
    keyboard (`tests/firefox.py`; details.md, "Firefox"). Next for it is speed: a minute for a page.
+   (December 26, 2026: about 3.5 seconds to its first page now, with one program's threads on
+   several CPUs, a faster kernel heap and memory filled in as it's touched.)
 
 ## 1. Installation (first)
 

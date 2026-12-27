@@ -54,9 +54,11 @@ pub fn mmap(addr: u64, len: u64, prot: u32, flags: u32, fd: i32, offset: u64) ->
     let p = proc::current();
 
     // The file to map.
+    let mut path = alloc::string::String::new();
     let file_node = if flags & MAP_ANONYMOUS == 0 {
         let file = p.files().fds.get(fd)?;
         let Handle::Node(node) = &file.handle else { return Err(EACCES) };
+        path = file.path();
         match node.kind_of() {
             Type::File => Some(node.clone()),
             Type::Device(_) => None, // /dev/zero
@@ -139,7 +141,7 @@ pub fn mmap(addr: u64, len: u64, prot: u32, flags: u32, fd: i32, offset: u64) ->
     let mapped = match (&file_node, prot) {
         (_, 0) => space.map_zeroed(start, end, page_flags(prot)),
         (None, _) => space.map_lazy(start, end, page_flags(prot)),
-        (Some(node), _) => space.map_file(start, end, page_flags(prot), node.clone(), offset),
+        (Some(node), _) => space.map_file(start, end, page_flags(prot), node.clone(), offset, path.as_str().into()),
     };
     if !mapped {
         space.unmap_range(start, end);
