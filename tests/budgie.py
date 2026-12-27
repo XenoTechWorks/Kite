@@ -3,7 +3,8 @@
 
 - `pkg get budgie` installs it, with GTK, D-Bus, dconf and libpeas;
 - budgie-panel puts its panel along the bottom of the screen, and keeps running;
-- it finds its settings schemas, applets and introspection files.
+- it finds its settings schemas, applets and introspection files;
+- GLib's gio-launch-desktop, which its launchers start apps through, is installed.
 
 The screenshot goes to out/screenshots/<date>/budgie-panel.png. Needs out/software
 (software/build-in-container.sh).
@@ -50,6 +51,9 @@ with Machine(desktop=True, software=True) as m:
     check("logging in starts Lumen", m.log_in())
     got = m.run("pkg get budgie", timeout=900)
     check("pkg get installs Budgie and what it needs", got is not None and "Installed budgie." in got, got)
+    # Its launchers (Terminal, the menu) start apps through GLib's helper, where libgio looks.
+    gio = m.run("/usr/lib/x86_64-linux-gnu/glib-2.0/gio-launch-desktop echo launched")
+    check("GLib's gio-launch-desktop is there to start apps", gio is not None and gio.strip() == "launched", gio)
 
     # The serial console's shell isn't started by Lumen: give it what Lumen gives apps.
     for var in ("WAYLAND_DISPLAY=wayland-1", "XDG_RUNTIME_DIR=/run/user/0", "GDK_BACKEND=wayland",

@@ -240,6 +240,23 @@ pub fn mremap(addr: u64, old_len: u64, new_len: u64, flags: u64) -> SysResult {
     Ok(start)
 }
 
+/// madvise: MADV_DONTNEED gives private pages back (they read as zeros, or as the file, when
+/// touched again: Go counts on it). Other advice is only advice, MADV_FREE too: it lets the
+/// kernel take the pages when it needs memory, and until then they keep what they held, which
+/// is what happens here. (Firefox's allocator frees that way all the time: giving the pages back
+/// for real meant a flush on every CPU each time, and Firefox starting 50% slower.)
+pub fn madvise(addr: u64, len: u64, advice: u64) -> SysResult {
+    const MADV_DONTNEED: u64 = 4;
+    if addr % PAGE_SIZE != 0 {
+        return Err(EINVAL);
+    }
+    let end = addr.checked_add(len).filter(|&e| e <= USER_END).ok_or(EINVAL)?;
+    if advice == MADV_DONTNEED {
+        proc::current().space_mut().discard(addr, end);
+    }
+    Ok(0)
+}
+
 /// mincore distinguishes uncommitted reservations from resident pages and unmapped holes.
 pub fn mincore(addr: u64, len: u64, vec: u64) -> SysResult {
     if addr % PAGE_SIZE != 0 {

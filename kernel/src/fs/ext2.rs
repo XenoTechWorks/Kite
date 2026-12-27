@@ -269,6 +269,7 @@ impl Ext2 {
     pub fn write_at(&self, ino: u32, offset: u64, data: &[u8]) -> Result<usize, Errno> {
         self.with_flush(|fs| {
         let mut raw = fs.read_inode(ino)?;
+        let before = raw.clone();
         let bs = fs.block_size;
         let mut done = 0;
         while done < data.len() {
@@ -314,7 +315,12 @@ impl Ext2 {
             put32(&mut raw, 108, (end >> 32) as u32);
         }
         put32(&mut raw, 16, now());
-        fs.write_inode(ino, &raw)?;
+        // The inode only goes back to the disk if it changed: an overwrite inside the file in the
+        // same second as the last one (times are in seconds; a database writes many times a
+        // second) leaves it exactly as it is on the disk, so that write would change nothing.
+        if raw != before {
+            fs.write_inode(ino, &raw)?;
+        }
         Ok(data.len())
         })
     }

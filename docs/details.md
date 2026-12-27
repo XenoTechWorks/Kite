@@ -867,7 +867,9 @@ fourth to 7, the fifth to 5.5 and the sixth to 3.5. Faster starts uncovered a ha
 each file's offset lock, which a read holds while it runs, under the big kernel lock; a busy file
 now shows position 0 there. What's left holding the kernel lock longest: writes to ext2 (each one
 writes its data, the inode and changed metadata to the disk before it returns, polling the disk
-with the lock held).
+with the lock held). That's what keeps the disk whole when the power goes (`tests/powercut.py`),
+so it stays; only writes that change nothing are left out: an overwrite inside a file in the same
+second as the last one leaves its inode as it was on the disk, so the inode isn't written again.
 
 The first start shows Firefox's "Welcome" dialog with its terms of use: Continue closes it.
 `tests/firefox.py` installs it, shows a page served from the test machine, clicks its button,
@@ -927,6 +929,13 @@ mark, kept with the access a page will have, now also stands for anonymous memor
 been touched yet: `mmap` and `brk` hand out addresses only, and each page is made (zeroed) the
 first time the program, or a system call on its behalf, touches it. A file's mapping works the
 same way, its pages read from the file as they're first touched.
+`madvise(MADV_DONTNEED)` turns a private page back into one of those: it reads as zeros (or the
+file) when next touched. Go relies on that: it gives memory back this way and later takes it as
+zeroed, so when madvise did nothing, old contents (a window's pixels) turned up in its new objects
+and Kite's panel crashed with nonsense values. `MADV_FREE` stays advice: its pages may keep what
+they held until memory runs short, which is never here. `tests/pagerace.c` (run by
+`tests/smp.py`) has threads on every CPU mapping, moving, giving back and unmapping memory while
+each checks its pages still hold only its own data.
 
 ## Layout
 

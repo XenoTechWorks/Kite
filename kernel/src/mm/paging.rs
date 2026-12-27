@@ -399,6 +399,32 @@ impl AddressSpace {
         gone.into_iter().for_each(drop_page);
     }
 
+    /// madvise(MADV_DONTNEED): the private pages of [start, end) are given back and read as new
+    /// when next touched: zeros, or the file's contents in a file mapping. Go counts on this: it
+    /// hands memory back this way and takes it as zeroed when it uses it again, so pages that kept
+    /// their old contents put stale data (old pixels) into objects it took to be cleared. Shared
+    /// pages stay: their contents are the file's, or every sharer's.
+    pub fn discard(&mut self, start: u64, end: u64) {
+        let mut va = start & !(PAGE_SIZE - 1);
+        let mut gone = Vec::new();
+        while va < end {
+            if let Some(e) = self.entry(va, false) {
+                if *e & (PRESENT | USER) == PRESENT | USER && *e & SHARED == 0 {
+                    let file = self.files.range(..=va).next_back().is_some_and(|(_, m)| m.end > va);
+                    gone.push(*e);
+                    // (Accessed and dirty go too: bits 5 and 6.)
+                    let flags = private_flags(*e & !ADDRESS_MASK) & !(PRESENT | 1 << 5 | 1 << 6);
+                    *e = RESERVED | flags | if file { FILE } else { 0 };
+                }
+            }
+            va += PAGE_SIZE;
+        }
+        if !gone.is_empty() {
+            self.flush();
+            gone.into_iter().for_each(drop_page);
+        }
+    }
+
     pub fn protect_range(&mut self, start: u64, end: u64, flags: u64) -> bool {
         let mut va = start & !(PAGE_SIZE - 1);
         while va < end {

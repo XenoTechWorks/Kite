@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """More than one CPU: booted with 4, the kernel starts them all, says so, and programs really run
 at the same time: four `spin`s at once (each a fixed amount of work, no system calls) take about
-as long as one alone, where on one CPU they'd take four times as long.
+as long as one alone, where on one CPU they'd take four times as long. And threads changing
+their memory on several CPUs at once (pagerace) each see only their own data.
 
     python3 tests/smp.py
 """
@@ -39,6 +40,10 @@ with Machine(smp=4) as m:
     # In parallel each takes about as long as one alone; one CPU at a time would be about 4x.
     check("four at once take about as long as one alone (they run in parallel)", one > 0 and len(four) == 4 and max(four) < one * 2,
           (one, four))
+    # One program's threads on all four CPUs mapping, moving, giving back and unmapping memory
+    # (tests/pagerace.c): every page still holds what its owner put there.
+    race = m.run("pagerace 20 8", timeout=120)
+    check("threads changing their memory on four CPUs at once see only their own data", race is not None and "pagerace: clean" in race, race)
 
 print(f"{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

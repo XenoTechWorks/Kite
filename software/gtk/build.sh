@@ -83,6 +83,10 @@ monospace-font-name='JetBrains Mono 10'
 EOF
 # (GLib's own, installed in the build container with GTK: libglib2.0-bin only links to it.)
 /usr/lib/x86_64-linux-gnu/glib-2.0/glib-compile-schemas --strict "$schemas"
+# GLib starts apps from .desktop files through this helper (Budgie's panel, its menu, GTK's "open
+# with"), where libgio looks for it; bundling libgio for programs brings only the library.
+install -D -m 755 /usr/lib/x86_64-linux-gnu/glib-2.0/gio-launch-desktop \
+    "$TREE/usr/lib/x86_64-linux-gnu/glib-2.0/gio-launch-desktop"
 for v in 3.0 4.0; do
     mkdir -p "$TREE/etc/gtk-$v"
     cat > "$TREE/etc/gtk-$v/settings.ini" <<EOF
