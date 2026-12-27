@@ -84,8 +84,15 @@ impl OpenFile {
 impl Drop for OpenFile {
     fn drop(&mut self) {
         match &self.handle {
-            Handle::PipeRead(p) => *p.readers.lock() -= 1,
-            Handle::PipeWrite(p) => *p.writers.lock() -= 1,
+            // The other end hears it: end of file for readers, EPIPE for writers.
+            Handle::PipeRead(p) => {
+                *p.readers.lock() -= 1;
+                crate::proc::wake_all();
+            }
+            Handle::PipeWrite(p) => {
+                *p.writers.lock() -= 1;
+                crate::proc::wake_all();
+            }
             Handle::Node(node) => {
                 crate::fs::lock::release((node.dev(), node.inode_number()), self as *const OpenFile as usize);
                 // Closed: watchers hear whether it was open for writing. (O_PATH isn't an open.)

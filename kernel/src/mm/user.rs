@@ -2,7 +2,7 @@
 //! checked page by page against its page tables first, so a bad pointer returns EFAULT instead of
 //! crashing the kernel.
 
-use super::paging::{AddressSpace, NO_EXECUTE, USER, USER_END, WRITABLE};
+use super::paging::{AddressSpace, COW, COW_WRITE, NO_EXECUTE, USER, USER_END, WRITABLE};
 use super::{PAGE_SIZE, phys_to_virt};
 use crate::sys::errno::{EFAULT, Errno};
 use alloc::string::String;
@@ -36,7 +36,16 @@ fn each_chunk(
         if va < STACK_TOP && va >= STACK_TOP - STACK_LIMIT && !space.is_mapped(va) {
             space.map_new_page(va, USER | WRITABLE | NO_EXECUTE);
         }
-        let (page, flags) = space.translate(va).ok_or(EFAULT)?;
+        space.materialize(va);
+        let (mut page, mut flags) = space.translate(va).ok_or(EFAULT)?;
+        // Writing to a copy-on-write page: this process gets its own copy first, as when the
+        // program writes to it itself.
+        if flags & COW != 0 && (access == Access::Force || (access == Access::Write && flags & COW_WRITE != 0)) {
+            if !space.unshare(va) {
+                return Err(EFAULT);
+            }
+            (page, flags) = space.translate(va).ok_or(EFAULT)?;
+        }
         if flags & USER == 0 || (access == Access::Write && flags & WRITABLE == 0) {
             return Err(EFAULT);
         }
@@ -137,6 +146,10 @@ pub fn poke(space: &AddressSpace, addr: u64, data: &[u8]) -> Result<(), Errno> {
     let mut done = 0;
     while done < data.len() {
         let va = addr + done as u64;
+        space.materialize(va);
+        if !space.unshare(va) {
+            return Err(EFAULT);
+        }
         let (page, _) = space.translate(va).ok_or(EFAULT)?;
         let offset = (va % PAGE_SIZE) as usize;
         let n = (PAGE_SIZE as usize - offset).min(data.len() - done);

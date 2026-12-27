@@ -36,7 +36,7 @@ pub fn brk(addr: u64) -> SysResult {
     let old_end = p.mem().brk.next_multiple_of(PAGE_SIZE);
     let new_end = addr.next_multiple_of(PAGE_SIZE);
     if new_end > old_end {
-        if !p.space_mut().map_zeroed(old_end, new_end, USER | WRITABLE | NO_EXECUTE) {
+        if !p.space_mut().map_lazy(old_end, new_end, USER | WRITABLE | NO_EXECUTE) {
             return Ok(p.mem().brk);
         }
     } else if new_end < old_end {
@@ -135,11 +135,17 @@ pub fn mmap(addr: u64, len: u64, prot: u32, flags: u32, fd: i32, offset: u64) ->
         }
     }
 
-    if !space.map_zeroed(start, end, page_flags(prot)) {
+    // Pages are made as they're touched: anonymous ones zeroed, a file's read from it.
+    let mapped = match (&file_node, prot) {
+        (_, 0) => space.map_zeroed(start, end, page_flags(prot)),
+        (None, _) => space.map_lazy(start, end, page_flags(prot)),
+        (Some(node), _) => space.map_file(start, end, page_flags(prot), node.clone(), offset),
+    };
+    if !mapped {
         space.unmap_range(start, end);
         return Err(ENOMEM);
     }
-    if let Some(node) = file_node {
+    if let Some(node) = file_node.filter(|_| prot == 0) {
         // A piece at a time, straight into the new pages: a big library (LLVM is 140 MB) never
         // has to fit in the kernel's heap.
         let want = len.min(node.size().saturating_sub(offset)) as usize;
@@ -191,15 +197,28 @@ pub fn mremap(addr: u64, old_len: u64, new_len: u64, flags: u64) -> SysResult {
         space.unmap_range(start, end);
         return Err(ENOMEM);
     }
+    // Other threads mustn't write to the old pages while they're copied; a file's pages not read
+    // yet are read now (their record stays with the old place).
+    space.hold_others();
+    space.materialize_files(addr, addr + old_len);
     let mut at = 0;
     while at < new_len {
         let source = if at < old_len { space.translate(addr + at) } else { None };
-        if let Some((from, flags)) = source {
+        let untouched = if at < old_len { space.lazy_flags(addr + at) } else { None };
+        if let Some(flags) = untouched {
+            // Still untouched: as untouched in its new place.
+            if !space.map_lazy(start + at, start + at + PAGE_SIZE, flags) {
+                space.unmap_range(start, end);
+                return Err(ENOMEM);
+            }
+        } else if let Some((from, flags)) = source {
             if flags & SHARED != 0 {
                 // Still the same page others hold, not a copy of it.
                 crate::mm::shared::hold(from);
                 space.map(start + at, from, flags & !PRESENT);
             } else {
+                // (A copy of its own, even of a page fork left copy-on-write.)
+                let flags = crate::mm::paging::private_flags(flags);
                 if !space.map_zeroed(start + at, start + at + PAGE_SIZE, flags & !PRESENT) {
                     space.unmap_range(start, end);
                     return Err(ENOMEM);

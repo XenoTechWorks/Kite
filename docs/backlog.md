@@ -54,7 +54,8 @@ documentation, and Claude's ideas from working on the code.
 - [ ] VPN, hotspots, proxies, troubleshooting, firewall settings, file sharing
 
 ### 4. Web browser (critical)
-- [ ] Firefox or Chromium, ported, rather than a whole engine for Polaris
+- [ ] Firefox or Chromium, ported, rather than a whole engine for Polaris (part: Mozilla's Firefox
+      ESR runs, sandboxed, with pages, tabs, mouse and keyboard; slow: details.md, "Firefox")
 - [ ] JavaScript, CSS, video and audio, WebGL, WebRTC, hardware acceleration
 - [ ] Tabs, bookmarks, history, passwords, downloads and uploads, extensions, cookies, private windows
 - [ ] Working: YouTube, Google, Discord, GitHub, Reddit, Netflix, Gmail, ChatGPT, Wikipedia

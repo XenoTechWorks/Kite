@@ -8,7 +8,8 @@
 #   the MIME database                  which is how the loaders are picked
 #   the icon caches                    so looking up an icon doesn't read every folder
 #   adw-gtk3                           GTK 3 apps in GTK 4's look (github.com/lassekongo83/adw-gtk3)
-#   the dark theme and Kite's fonts    as defaults: Inter for text, JetBrains Mono for code
+#   the dark theme and Kite's fonts    as defaults: Inter for text, JetBrains Mono for code, also
+#                                      for web pages' sans-serif, serif and monospace (fontconfig)
 #
 # And it leaves out what Kite can't use: printing through CUPS, translations, GTK's own tests.
 set -euo pipefail
@@ -48,6 +49,22 @@ https://github.com/lassekongo83/adw-gtk3
 
 It's free software under the GNU Lesser General Public License, version 2.1:
 https://github.com/lassekongo83/adw-gtk3/blob/main/LICENSE
+EOF
+
+# Kite's fonts for the generic families web pages and apps ask for: Inter for sans-serif (and serif,
+# which Kite has no face for: a sans face reads better there than code's), JetBrains Mono for
+# monospace. Without this fontconfig tries DejaVu and Liberation, which aren't here, and Firefox
+# set Wikipedia in JetBrains Mono. (50 comes before fontconfig's own 60-latin list.)
+mkdir -p "$TREE/etc/fonts/conf.d"
+cat > "$TREE/etc/fonts/conf.d/50-kite.conf" <<'EOF'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <alias><family>sans-serif</family><prefer><family>Inter</family></prefer></alias>
+  <alias><family>serif</family><prefer><family>Inter</family></prefer></alias>
+  <alias><family>monospace</family><prefer><family>JetBrains Mono</family></prefer></alias>
+  <alias><family>system-ui</family><prefer><family>Inter</family></prefer></alias>
+</fontconfig>
 EOF
 
 # The defaults: GTK reads these from GSettings on Wayland (there's no settings portal: no D-Bus),

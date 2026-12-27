@@ -1,7 +1,8 @@
 //! Pages that more than one owner holds: a memory file (memfd_create) and every place it's mapped,
-//! or a MAP_SHARED mapping and the copies of it fork gives children. Each such page is counted, and
+//! a MAP_SHARED mapping and the copies of it fork gives children, or a private page fork left in
+//! parent and child until one of them writes (copy-on-write, paging::COW). Each such page is counted, and
 //! goes back to the free pages when the last owner lets go. Their page-table entries carry
-//! paging::SHARED, so unmapping one lets go instead of freeing it.
+//! paging::SHARED (or COW), so unmapping one lets go instead of freeing it.
 
 use super::frame;
 use alloc::collections::BTreeMap;
@@ -19,6 +20,23 @@ pub fn alloc() -> Option<u64> {
 /// One more owner.
 pub fn hold(page: u64) {
     *COUNTS.lock().entry(page).or_insert(0) += 1;
+}
+
+/// fork: a private page becomes the parent's and the child's (copy-on-write, paging::COW).
+pub fn fork_private(page: u64) {
+    COUNTS.lock().insert(page, 2);
+}
+
+/// If the caller is the page's only owner, it stops being counted and is theirs alone (true).
+pub fn take_if_sole(page: u64) -> bool {
+    let mut counts = COUNTS.lock();
+    match counts.get(&page) {
+        Some(1) | None => {
+            counts.remove(&page);
+            true
+        }
+        Some(_) => false,
+    }
 }
 
 /// One owner fewer; the last one frees it.

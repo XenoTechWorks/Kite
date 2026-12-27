@@ -108,6 +108,7 @@ done
 gcc -O2 -o "$stage/bin/signal-test" "$root/tests/signals.c"
 gcc -O2 -pthread -o "$stage/bin/thread-test" "$root/tests/threads.c"
 gcc -O2 -o "$stage/bin/anonmem-test" "$root/tests/anonmem.c"
+gcc -O2 -Wno-unused-result -o "$stage/bin/cow-test" "$root/tests/cow.c"
 gcc -O2 -Wno-unused-result -o "$stage/bin/events-test" "$root/tests/events.c"
 gcc -O2 -Wno-unused-result -o "$stage/bin/pty-test" "$root/tests/ptys.c"
 gcc -O2 -Wno-unused-result -o "$stage/bin/jail-test" "$root/tests/jail.c"
@@ -290,7 +291,10 @@ if [[ -n "${WITH_GDB:-}" ]]; then
     done
     cp -r "$gdb_root/usr/share/gdb" "$stage/usr/share/"
     # glibc's helper for debuggers to see a program's threads.
-    cp -L /lib/x86_64-linux-gnu/libthread_db.so.1 "$stage/lib/x86_64-linux-gnu/"
+    # (Debian keeps it in /lib/x86_64-linux-gnu, Arch in /usr/lib.)
+    for thread_db in /lib/x86_64-linux-gnu/libthread_db.so.1 /usr/lib/libthread_db.so.1; do
+        if [[ -f $thread_db ]]; then mkdir -p "$stage/lib/x86_64-linux-gnu"; cp -L "$thread_db" "$stage/lib/x86_64-linux-gnu/"; break; fi
+    done
     add_python_stdlib
 fi
 

@@ -44,7 +44,7 @@ pub fn read(pipe: &Pipe, buf: &mut [u8], nonblocking: bool, peek: bool) -> Resul
         if nonblocking {
             return Err(EAGAIN);
         }
-        crate::proc::sleep()?;
+        crate::proc::sleep_until(None)?;
     }
 }
 
@@ -67,7 +67,7 @@ pub fn write(pipe: &Pipe, data: &[u8], nonblocking: bool) -> Result<usize, Errno
             if nonblocking {
                 return if written > 0 { Ok(written) } else { Err(EAGAIN) };
             }
-            if let Err(e) = crate::proc::sleep() {
+            if let Err(e) = crate::proc::sleep_until(None) {
                 return if written > 0 { Ok(written) } else { Err(e) };
             }
         }

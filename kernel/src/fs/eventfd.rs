@@ -32,7 +32,7 @@ pub fn read(e: &EventFd, nonblocking: bool) -> Result<u64, Errno> {
         if nonblocking {
             return Err(EAGAIN);
         }
-        crate::proc::sleep()?;
+        crate::proc::sleep_until(None)?;
     }
 }
 
@@ -53,7 +53,7 @@ pub fn write(e: &EventFd, add: u64, nonblocking: bool) -> Result<(), Errno> {
         if nonblocking {
             return Err(EAGAIN);
         }
-        crate::proc::sleep()?;
+        crate::proc::sleep_until(None)?;
     }
 }
 

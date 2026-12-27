@@ -87,6 +87,15 @@ pub enum Kind {
     /// /proc itself: what's in it is made up afresh each time something looks, so a program that
     /// holds it open (bubblewrap does, across pivot_root) sees processes and files as they are now.
     ProcRoot,
+    /// /proc/<pid>: made up entry by entry, when one is looked at (a process with sixty threads
+    /// has sixty task folders, each with a link per open file: building them all for every look at
+    /// /proc/self/maps took most of the time the kernel lock was held while Firefox started).
+    ProcProcess(u32),
+    /// /proc/<pid>/task, the same way.
+    ProcTasks(u32),
+    /// /proc/<pid>/maps: made from that process's page tables each time it's read (glibc reads it
+    /// to find the main thread's stack: pthread_getattr_np).
+    ProcMaps(u32),
 }
 
 /// What kind of thing a node is, whatever file system it's on.
@@ -202,12 +211,12 @@ impl Node {
 
     pub fn kind_of(&self) -> Type {
         match &self.kind {
-            Kind::Dir(_) | Kind::ProcRoot => Type::Dir,
+            Kind::Dir(_) | Kind::ProcRoot | Kind::ProcProcess(_) | Kind::ProcTasks(_) => Type::Dir,
             Kind::File(_) => Type::File,
             Kind::Symlink(_) => Type::Symlink,
             Kind::Device(d) => Type::Device(*d),
             Kind::Socket => Type::Socket,
-            Kind::ProcMem(_) | Kind::Static(_) | Kind::Memory(_) => Type::File,
+            Kind::ProcMem(_) | Kind::Static(_) | Kind::Memory(_) | Kind::ProcMaps(_) => Type::File,
             Kind::Ext2(..) => match self.ext2_info().map_or(0, |i| i.mode as u32 & S_IFMT_MASK) {
                 S_IFDIR => Type::Dir,
                 S_IFLNK => Type::Symlink,
@@ -298,7 +307,7 @@ impl Node {
             Kind::Memory(m) => m.lock().size(),
             Kind::Symlink(target) => target.len() as u64,
             Kind::Dir(entries) => entries.lock().len() as u64 * 32,
-            Kind::Device(_) | Kind::Socket | Kind::ProcMem(_) | Kind::ProcRoot => 0,
+            Kind::Device(_) | Kind::Socket | Kind::ProcMem(_) | Kind::ProcRoot | Kind::ProcProcess(_) | Kind::ProcTasks(_) | Kind::ProcMaps(_) => 0,
             Kind::Static(data) => data.len() as u64,
             Kind::Ext2(..) => self.ext2_info().map_or(0, |i| i.size),
         }
@@ -336,6 +345,13 @@ impl Node {
             Kind::Ext2(fs, ino) if self.kind_of() == Type::File => fs.read_at(*ino, offset, buf),
             Kind::Memory(m) => Ok(m.lock().read_at(offset, buf)),
             Kind::ProcMem(pid) => crate::proc::ptrace::mem_read(*pid, offset, buf),
+            Kind::ProcMaps(pid) => {
+                let data = procfs::maps(*pid);
+                let pos = (offset as usize).min(data.len());
+                let n = (data.len() - pos).min(buf.len());
+                buf[..n].copy_from_slice(&data[pos..pos + n]);
+                Ok(n)
+            }
             Kind::Static(data) => {
                 let pos = (offset as usize).min(data.len());
                 let n = (data.len() - pos).min(buf.len());
@@ -403,7 +419,9 @@ impl Node {
         match &self.kind {
             Kind::Dir(entries) => entries.lock().get(name).cloned().ok_or(ENOENT),
             Kind::Ext2(fs, ino) => Ok(Node::ext2(fs.clone(), fs.lookup(*ino, name)?)),
-            Kind::ProcRoot => procfs::build().child(name),
+            Kind::ProcRoot => procfs::root_child(name),
+            Kind::ProcProcess(pid) => procfs::process_child(*pid, name),
+            Kind::ProcTasks(tgid) => procfs::task_child(*tgid, name),
             _ => Err(ENOTDIR),
         }
     }
@@ -412,6 +430,8 @@ impl Node {
     pub fn list(&self) -> Result<Vec<(String, u64, u8)>, Errno> {
         match &self.kind {
             Kind::ProcRoot => procfs::build().list(),
+            Kind::ProcProcess(pid) => procfs::process_dir_of(*pid)?.list(),
+            Kind::ProcTasks(tgid) => procfs::tasks_dir(*tgid).list(),
             Kind::Dir(entries) => {
                 let mut out: Vec<(String, u64, u8)> = alloc::vec![(".".into(), self.ino, 4), ("..".into(), self.ino, 4)];
                 for (name, child) in entries.lock().iter() {
@@ -1175,6 +1195,8 @@ pub fn init_devices() {
         install(&alloc::format!("/dev/{name}"), Node::new(Kind::Device(device), mode));
     }
     mkdir_p("/dev/pts");
+    // Shared memory by name (shm_open): files in memory pages, anyone's to make, as /tmp.
+    *mkdir_p("/dev/shm").mode.lock() = 0o1777;
     install("/dev/stdin", Node::new(Kind::Symlink("/proc/self/fd/0".into()), 0o777));
     install("/dev/stdout", Node::new(Kind::Symlink("/proc/self/fd/1".into()), 0o777));
     install("/dev/stderr", Node::new(Kind::Symlink("/proc/self/fd/2".into()), 0o777));

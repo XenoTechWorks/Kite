@@ -273,6 +273,11 @@ pub struct Process {
     pub ctty: Option<Arc<crate::tty::Tty>>,
     /// The futex this task waits on, if any.
     pub futex: Option<futex::Key>,
+    /// While it sleeps: whether every timer tick wakes it to look again (sleep), or only an event
+    /// and `wake_at` (sleep_until).
+    pub wake_on_tick: bool,
+    /// The tick a sleep_until ends at, if it has a timeout.
+    pub wake_at: Option<u64>,
     pub start_ticks: u64,
     /// Timer ticks it has spent running its own code and in the kernel for it (/proc/<pid>/stat).
     pub utime: u64,
@@ -471,6 +476,8 @@ fn new_task(pid: u32, mem: Arc<Shared<Memory>>, files: Arc<Shared<Files>>, handl
         trace: None,
         ctty: None,
         futex: None,
+        wake_on_tick: true,
+        wake_at: None,
         start_ticks: crate::arch::irq::ticks(),
         utime: 0,
         stime: 0,
@@ -514,13 +521,12 @@ pub fn spawn_init(path: &str) -> Result<(), Errno> {
     Ok(())
 }
 
-/// The next task for this CPU: runnable, not running on another CPU, and not sharing memory with
-/// a task that is (threads of one program take turns on one CPU at a time, so nothing has to tell
-/// other CPUs to forget stale address translations), round robin after `last`.
+/// The next task for this CPU: runnable and not running on another CPU, round robin after `last`.
+/// Threads of one program run on several CPUs at once: a change to their page tables tells the
+/// others (smp::shootdown).
 fn pick(last: u32) -> Option<u32> {
     let s = sched();
-    let busy: alloc::vec::Vec<*const Shared<Memory>> = s.procs.values().filter(|p| p.on_cpu.is_some()).map(|p| Arc::as_ptr(&p.mem)).collect();
-    let ok = |p: &Process| p.state == State::Runnable && p.on_cpu.is_none() && !busy.contains(&Arc::as_ptr(&p.mem));
+    let ok = |p: &Process| p.state == State::Runnable && p.on_cpu.is_none();
     let after = s.procs.range(last + 1..).find(|(_, p)| ok(p)).map(|(&pid, _)| pid);
     after.or_else(|| s.procs.iter().find(|(_, p)| ok(p)).map(|(&pid, _)| pid))
 }
@@ -549,6 +555,7 @@ pub fn run() -> ! {
             asm!("fxrstor [{}]", in(reg) &*p.fpu);
         }
         let ctx = p.ctx_rsp;
+        SWITCHES.fetch_add(1, Ordering::Relaxed);
         unsafe { switch_context(&mut me.sched_rsp, ctx) };
         // (exec in a thread other than the first renumbers it: what ran is what's current now.)
         let pid = me.current.take().unwrap_or(pid);
@@ -585,6 +592,120 @@ pub fn preempt(frame: &TrapFrame) {
 
 /// Waits until something happens (input, a child exiting, a timer tick). Callers check their
 /// condition again afterwards. Fails with EINTR when a signal needs acting on.
+/// Sleeps until an event wakes this thread (wake_all, a futex wake, a signal) or the tick
+/// `deadline` comes, if given. Unlike sleep(), timer ticks don't wake it to look again, so it's for
+/// waits whose condition only changes when something happens (or a timerfd goes off: see alarm).
+/// With hundreds of threads asleep (a web browser has them), waking them all at every tick of
+/// every CPU took most of the machine.
+pub fn sleep_until(deadline: Option<u64>) -> Result<(), Errno> {
+    let p = current();
+    p.wake_on_tick = false;
+    p.wake_at = deadline;
+    let result = sleep();
+    let p = current();
+    p.wake_on_tick = true;
+    p.wake_at = None;
+    result
+}
+
+/// Ticks at which everyone asleep should look again (a timerfd goes off then).
+static ALARMS: spin::Mutex<alloc::collections::BTreeSet<u64>> = spin::Mutex::new(alloc::collections::BTreeSet::new());
+
+/// Wakes every sleeper at tick `at`: for conditions that become true by time passing alone.
+pub fn alarm(at: u64) {
+    ALARMS.lock().insert(at);
+}
+
+/// The last tick (in tens) at which everyone was woken anyway: a sleep_until whose wakeup went
+/// missing waits a tenth of a second at most.
+static LAST_SWEEP: AtomicU64 = AtomicU64::new(0);
+
+/// Wakes the sleepers that time passing concerns: sleep()s, sleep_until()s whose deadline came,
+/// and everyone at an alarm or a sweep.
+fn wake_due() {
+    let now = crate::arch::irq::ticks();
+    let alarm = {
+        let mut alarms = ALARMS.lock();
+        let due = alarms.first().is_some_and(|&first| first <= now);
+        if due {
+            *alarms = alarms.split_off(&(now + 1));
+        }
+        due
+    };
+    let sweep = LAST_SWEEP.swap(now / 10, Ordering::Relaxed) != now / 10;
+    let everyone = alarm || sweep;
+    let mut n = 0;
+    for p in sched().procs.values_mut() {
+        // (Futex waiters are woken by a futex wake, a signal or their deadline, never in passing.)
+        let due = p.wake_at.is_some_and(|d| now >= d);
+        if p.state == State::Sleeping && (due || (p.futex.is_none() && (everyone || p.wake_on_tick))) {
+            ready(p);
+            n += 1;
+        }
+    }
+    WOKEN.fetch_add(n, Ordering::Relaxed);
+}
+
+/// On the way into the kernel from a program: a thread that another thread has ended (exit_group,
+/// exec) or stopped (a stop signal) while it was running on another CPU stops running here.
+/// An ended one is never picked again; its CPU frees it once off its stack.
+pub fn check_in() {
+    if running().is_none() {
+        return;
+    }
+    while matches!(current().state, State::Dead | State::Zombie(_) | State::Lingering | State::Stopped) {
+        yield_now();
+    }
+}
+
+/// Brings a thread running on another CPU into the kernel, where check_in and signals act.
+pub fn nudge(p: &Process) {
+    if let Some(cpu) = p.on_cpu {
+        crate::arch::smp::interrupt(cpu as usize);
+    }
+}
+
+/// Ends the other threads of process `tgid` (all but `me`; the leader too unless `keep_leader`,
+/// which is only stopped and left Lingering) and waits until none is running on any CPU, so
+/// their kernel stacks and process ids can go. One running on another CPU is marked and
+/// interrupted: it gives up its CPU in check_in, and that CPU frees it.
+fn end_other_threads(me: u32, tgid: u32, keep_leader: bool) {
+    loop {
+        let mut running = false;
+        let others: Vec<u32> = threads(tgid).filter(|t| t.pid != me).map(|t| t.pid).collect();
+        for pid in others {
+            let t = get(pid).unwrap();
+            let leader = keep_leader && pid == tgid;
+            if leader {
+                if t.state.alive() {
+                    t.state = State::Lingering;
+                }
+            } else if t.on_cpu.is_none() {
+                sched().procs.remove(&pid);
+                continue;
+            } else {
+                t.state = State::Dead;
+            }
+            if t.on_cpu.is_some() {
+                nudge(t);
+                running = true;
+            }
+        }
+        if !running {
+            return;
+        }
+        // Let the lock go (to them) until the next tick; a pending signal mustn't cut this short.
+        current().state = State::Sleeping;
+        yield_now();
+    }
+}
+
+/// Makes `p` runnable, waking an idle CPU to run it.
+pub fn ready(p: &mut Process) {
+    p.state = State::Runnable;
+    crate::arch::smp::kick();
+}
+
 pub fn sleep() -> Result<(), Errno> {
     let p = current();
     if signal::interrupted(p) {
@@ -595,6 +716,13 @@ pub fn sleep() -> Result<(), Errno> {
     ptrace::interrupted_while_waiting();
     if signal::interrupted(current()) { Err(EINTR) } else { Ok(()) }
 }
+
+/// Context switches (/proc/stat's ctxt), and for finding where the time goes (/proc/stat's
+/// kite_* lines): wake_all calls, the sleepers they and the ticks woke, system calls.
+pub static SWITCHES: AtomicU64 = AtomicU64::new(0);
+pub static WAKE_ALLS: AtomicU64 = AtomicU64::new(0);
+pub static WOKEN: AtomicU64 = AtomicU64::new(0);
+pub static SYSCALLS: AtomicU64 = AtomicU64::new(0);
 
 /// Counts the times something happened that could make a waiter ready (every wake_all), so
 /// edge-triggered epoll can tell whether anything has happened since it last reported.
@@ -607,15 +735,21 @@ pub fn changes() -> u64 {
 /// Something changed: everyone waiting looks again.
 pub fn wake_all() {
     CHANGES.fetch_add(1, Ordering::Relaxed);
+    WAKE_ALLS.fetch_add(1, Ordering::Relaxed);
     wake_sleepers();
 }
 
+/// Wakes every sleeper but those waiting on a futex: nothing but a futex wake (or a signal, or
+/// their deadline) concerns them, and a web browser has a hundred of them asleep at any time.
 fn wake_sleepers() {
+    let mut n = 0;
     for p in sched().procs.values_mut() {
-        if p.state == State::Sleeping {
-            p.state = State::Runnable;
+        if p.state == State::Sleeping && p.futex.is_none() {
+            ready(p);
+            n += 1;
         }
     }
+    WOKEN.fetch_add(n, Ordering::Relaxed);
 }
 
 /// CPU time, in timer ticks, over all CPUs: running programs, in the kernel, and idle
@@ -649,7 +783,7 @@ fn account(frame: &TrapFrame) {
 pub fn timer_tick(frame: &TrapFrame) {
     account(frame);
     // Time passing wakes sleepers (for timeouts) but isn't a change in anything they watch.
-    wake_sleepers();
+    wake_due();
     if frame.from_user() && running().is_some() {
         yield_now();
     }
@@ -684,18 +818,9 @@ pub fn exit_thread(status: i32) -> ! {
 /// exit_group(), or a fatal signal: ends every thread of the current process.
 pub fn exit(status: i32) -> ! {
     ptrace::before_exit(status);
+    let (me, tgid) = (current().pid, current().tgid);
+    end_other_threads(me, tgid, true);
     let p = current();
-    let (me, tgid) = (p.pid, p.tgid);
-    // The other threads are parked in the kernel (one CPU), so they can simply be dropped.
-    let others: Vec<u32> = threads(tgid).filter(|t| t.pid != me && t.pid != tgid).map(|t| t.pid).collect();
-    for pid in others {
-        sched().procs.remove(&pid);
-    }
-    if let Some(leader) = get(tgid) {
-        if leader.pid != me && leader.state.alive() {
-            leader.state = State::Lingering;
-        }
-    }
     clear_tid(p);
     finish_process(status);
 }
@@ -831,6 +956,7 @@ pub fn fork(frame: &TrapFrame, flags: u64, new_sp: u64, parent_tid: u64, child_t
     let frame_at = child.kstack_top() - size_of::<TrapFrame>() as u64;
     let traced = ptrace::on_fork(&mut child, flags, frame_at);
     s.procs.insert(pid, child);
+    crate::arch::smp::kick();
     if let Some(event) = traced {
         ptrace::after_fork(event, pid);
     }
@@ -865,10 +991,7 @@ pub fn exec(frame: &mut TrapFrame, path: &str, args: &[String], env: &[String]) 
     let p = current();
     // Other threads end, as on Linux.
     let (me, tgid) = (p.pid, p.tgid);
-    let others: Vec<u32> = threads(tgid).filter(|t| t.pid != me).map(|t| t.pid).collect();
-    for pid in others {
-        sched().procs.remove(&pid);
-    }
+    end_other_threads(me, tgid, false);
     // A thread other than the first one takes over the process id, so the parent still finds it.
     // Moving the Box keeps the task (and the kernel stack we're on) where it is.
     let p = if me != tgid {
@@ -1027,6 +1150,20 @@ pub fn user_fault(frame: &mut TrapFrame, name: &str) {
         let addr = cpu::read_cr2();
         let page = addr & !0xfff;
         let not_present = frame.error & 1 == 0;
+        // Writing to a page fork left copy-on-write: copied now, and the write goes ahead.
+        if !not_present && frame.error & 2 != 0 && p.space().write_fault(addr) {
+            return;
+        }
+        // Anonymous memory touched for the first time: its page is made now.
+        if not_present && p.space().materialize(addr) && p.space().allows(addr, frame.error & 2 != 0, frame.error & 0x10 != 0) {
+            return;
+        }
+        // Already fixed by another thread on another CPU (it copied or mapped the page): this
+        // CPU's translation was stale. Forget it and let the program try again.
+        if p.space().allows(addr, frame.error & 2 != 0, frame.error & 0x10 != 0) {
+            unsafe { asm!("invlpg [{}]", in(reg) addr) };
+            return;
+        }
         if not_present && page < STACK_TOP && page >= STACK_TOP - STACK_LIMIT && !p.space().is_mapped(page) {
             use crate::mm::paging::{NO_EXECUTE, USER, WRITABLE};
             if p.space_mut().map_zeroed(page, page + 4096, USER | WRITABLE | NO_EXECUTE) {

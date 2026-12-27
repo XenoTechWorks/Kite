@@ -48,6 +48,11 @@ fn now() -> u64 {
     ticks() * (NANOS / TIMER_HZ)
 }
 
+/// Sleepers that wait on timers without a timeout of their own (poll) are woken when it goes off.
+fn alarm_at(next: u64) {
+    proc::alarm(next.div_ceil(NANOS / TIMER_HZ));
+}
+
 /// Takes the expirations so far: how many, moving the timer on past them.
 fn expire(t: &mut Timer) -> u64 {
     let Some(next) = t.next else { return 0 };
@@ -61,6 +66,7 @@ fn expire(t: &mut Timer) -> u64 {
     }
     let count = 1 + (now - next) / t.every;
     t.next = Some(next + count * t.every);
+    alarm_at(next + count * t.every);
     count
 }
 
@@ -116,6 +122,9 @@ pub fn settime(fd: i32, flags: u32, new_at: u64, old_at: u64) -> SysResult {
         v if flags & TFD_TIMER_ABSTIME != 0 => Some(v),
         v => Some(now() + v),
     };
+    if let Some(next) = t.next {
+        alarm_at(next);
+    }
     drop(t);
     proc::wake_all();
     Ok(0)
@@ -147,5 +156,13 @@ pub fn read(tfd: &TimerFd, buf: &mut [u8], nonblocking: bool) -> Result<usize, E
 
 /// Has it gone off since the last read?
 pub fn readable(tfd: &TimerFd) -> bool {
-    tfd.timer.lock().next.is_some_and(|next| now() >= next)
+    match tfd.timer.lock().next {
+        Some(next) if now() >= next => true,
+        // Whoever polls it hears when it goes off.
+        Some(next) => {
+            alarm_at(next);
+            false
+        }
+        None => false,
+    }
 }

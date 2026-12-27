@@ -242,7 +242,7 @@ pub fn connect(s: &Stream, name: &Name, nonblocking: bool) -> Result<(), Errno> 
         if nonblocking {
             return Err(EAGAIN);
         }
-        crate::proc::sleep()?;
+        crate::proc::sleep_until(None)?;
     }
 }
 
@@ -260,7 +260,7 @@ pub fn accept(s: &Stream, nonblocking: bool) -> Result<Arc<Stream>, Errno> {
         if nonblocking {
             return Err(EAGAIN);
         }
-        crate::proc::sleep()?;
+        crate::proc::sleep_until(None)?;
     }
 }
 
@@ -492,7 +492,7 @@ pub fn send(d: &Datagram, to: Option<&Name>, data: &[u8], files: Vec<Arc<OpenFil
         if nonblocking {
             return Err(EAGAIN);
         }
-        crate::proc::sleep()?;
+        crate::proc::sleep_until(None)?;
     }
 }
 
@@ -527,7 +527,7 @@ pub fn recv(d: &Datagram, buf: &mut [u8], nonblocking: bool, peek: bool) -> Resu
         if nonblocking {
             return Err(EAGAIN);
         }
-        crate::proc::sleep()?;
+        crate::proc::sleep_until(None)?;
     }
 }
 

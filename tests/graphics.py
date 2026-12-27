@@ -38,14 +38,16 @@ def shot(m, name):
 def stop_all(m):
     """Ends every background job. fresh frees a job's number only once it has noticed the job
     end, so a lone "kill %1" can miss the one started next; and a 3D program left running holds
-    hundreds of MB of llvmpipe memory the next one needs."""
-    for _ in range(3):
+    hundreds of MB of llvmpipe memory the next one needs. The last round is SIGKILL: a game that
+    catches SIGTERM to quit cleanly can't if it's stuck (armagetronad sometimes deadlocks starting
+    its sound: SDL's audio lock held while waiting for the audio thread, which wants the lock)."""
+    for round in range(3):
         jobs = m.run("jobs") or ""
         numbers = [line[1:line.index("]")] for line in jobs.splitlines()
                    if line.startswith("[") and "Running" in line]
         if not numbers:
             return
-        m.run("kill " + " ".join("%" + n for n in numbers))
+        m.run(("kill -9 " if round == 2 else "kill ") + " ".join("%" + n for n in numbers))
         time.sleep(5)
 
 
@@ -79,9 +81,10 @@ with Machine(software=True) as m:
     check(
         "a game brings Mesa along: it's installed first",
         out is not None
-        and "neverball needs mesa first" in out
+        and "1 packages it needs" in out
         and "Installed mesa" in out
-        and "Installed neverball" in out,
+        and "Installed neverball" in out
+        and out.index("Installed mesa") < out.index("Installed neverball"),
         out
     )
 

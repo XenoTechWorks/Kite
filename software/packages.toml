@@ -456,6 +456,28 @@ bright6=7fd8e2
 bright7=ffffff
 """
 
+# Firefox, Mozilla's own build (ESR), unchanged (software/firefox/build.sh): the web as it is, with
+# JavaScript, CSS, video and extensions, in a Wayland window. The X11 libraries it links have to be
+# there even though it doesn't use X11 here.
+[firefox]
+title = "Firefox"
+category = "Apps"
+version = "153.9.0esr"
+depends = ["gtk", "dbus"]
+# (The X11 libraries come from the build machine, as for every package: build-in-container.sh.)
+script = "firefox/build.sh"
+run = "/usr/bin/firefox"
+about = "Mozilla's web browser: the whole web, with JavaScript, video and extensions."
+icon = "usr/lib/firefox/browser/chrome/icons/default/default48.png"
+
+[firefox.files]
+"usr/bin/firefox" = """#!/bin/fresh
+# Firefox draws through Wayland (Lumen), with no crash reporter to start.
+export MOZ_ENABLE_WAYLAND=1
+export MOZ_CRASHREPORTER_DISABLE=1
+exec /usr/lib/firefox/firefox "$@"
+"""
+
 # Flatpak, the app store format most Linux desktop apps ship in, with bubblewrap, the sandbox it
 # runs every app in (Kite's kernel gives it a mount table of its own, a user namespace and seccomp:
 # see docs/details.md for what isn't kept apart yet), and xdg-dbus-proxy, which lets an app reach

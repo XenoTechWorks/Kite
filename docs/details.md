@@ -13,7 +13,8 @@ it, see the [README](../README.md).
 - Signals the Linux way: handlers run on Linux's `rt_sigframe` and return through `rt_sigreturn`,
   with masks, pending signals, `SA_RESTART`, `SIGCHLD`, and faults (`SIGSEGV` ...) a program can catch.
 - Memory: each program gets its own address space, plus `brk`, `mmap`, `munmap`, `mprotect` and a
-  stack that grows on demand.
+  stack that grows on demand. `fork` shares a program's pages with the child until one of them
+  writes (copy-on-write).
 - Programs: static Linux binaries, static-PIE, and **dynamically linked** ones through their own
   `ld-linux-x86-64.so.2` and `libc.so.6`. `#!` scripts too.
 - Files: a VFS layer like Linux's, with an in-memory file system (like tmpfs) filled from a
@@ -436,9 +437,19 @@ alone. The kernel itself runs on one CPU at a time, under one "big kernel lock" 
 first): a CPU takes it coming into the kernel and lets go going back to a program or when it has
 nothing to do, so the kernel's code, written for one CPU, stays right. Each CPU has its own GDT,
 TSS and scheduler state (`arch/percpu.rs`, reached through GS with `swapgs`), and its local
-APIC's timer to take turns; device interrupts go to the first CPU. The threads of one program
-take turns on one CPU at a time for now, so no CPU ever has to tell another to forget a stale
-address translation. (`arch/smp.rs` has the details.)
+APIC's timer to take turns; device interrupts go to the first CPU. A CPU with nothing to run
+halts, and a thread becoming runnable wakes one with an interrupt (`smp::kick`).
+
+The threads of one program run on several CPUs at once, too. Each CPU records which page tables
+it has loaded; when a page is unmapped, made read-only or replaced, the CPU making the change
+interrupts the others using those tables and waits until they've forgotten their translations
+(`smp::shootdown`) before the page is freed. They do that while waiting for the kernel lock, so
+nobody waits on anybody holding it. `fork` first holds the parent's other threads that way, so
+none of them writes to a page while it's being shared with the child. A thread that another one
+ended (`exit_group`, `exec`) or stopped while it was running elsewhere notices on its next way
+into the kernel (`proc::check_in`), brought there by an interrupt; and a page fault that another
+thread has already fixed (it copied or mapped the page first) is just tried again.
+(`arch/smp.rs` has the details.)
 
 ## Booting
 
@@ -523,6 +534,9 @@ lumen sketch        # ...and the Go drawing app in it (click to draw; r g b w co
   title bar to move a window, its edges to resize it.
 - Keys: the kernel reports characters, so Lumen turns them back into keys of a US keyboard and
   hands clients a US keymap.
+- The pointer goes to the surface under it that takes it: a surface's input region
+  (`wl_surface.set_input_region`) says where, so a click on a subsurface that takes none goes to
+  the window under it. (Firefox draws its pages into such a subsurface; GTK listens on the window.)
 - The panel (`go/cmd/panel`, Go), which Lumen starts: a bar along the top with the Apps menu, a
   button for each window (click to bring it forward, again to minimize it) and the clock. Lumen
   speaks the two protocols wlroots desktops use for this, so other panels work too:
@@ -794,6 +808,71 @@ own runtime in a user installation), and PID, network, IPC, UTS and cgroup names
 but not kept apart: a sandboxed app sees every process and shares the network. Flatpak's apps
 aren't in the Apps menu yet, and there are no portals (the file chooser and the like).
 
+### Firefox
+
+The `firefox` package is Mozilla's own build of Firefox ESR, unchanged
+(`software/firefox/build.sh` downloads it and checks it against the SHA-256 Mozilla publishes). A
+policy turns off what doesn't apply: updating itself (Software does that), telemetry, and asking
+to be the default browser. It draws through Wayland into Lumen, with GTK 3 from the `gtk` package.
+
+```sh
+pkg get firefox
+firefox https://en.wikipedia.org &     # from a terminal in Lumen, or from the Apps menu
+```
+
+Pages load over HTTPS with JavaScript, CSS and pictures; tabs, the address bar, the mouse and the
+keyboard work. Its tab processes run in Firefox's own sandbox: seccomp filters (calls they may not
+make raise SIGSYS, with the details Firefox's handler reads, so it can ask the main process to
+open files for them), their own namespaces, and a chroot into an empty folder. What Firefox needed
+from the kernel: `fork` without copying (below), `/proc/<pid>/maps` and `fdinfo`, `/dev/shm`,
+and a few calls (`sched_get_priority_min`/`max`, `ioprio_get`/`set`, `getpriority`, `readahead`,
+`fadvise64`). Fonts: web pages' sans-serif and serif are Inter, monospace is JetBrains Mono
+(`/etc/fonts/conf.d/50-kite.conf`, from the `gtk` package).
+
+`fork` doesn't copy a process's memory: parent and child share its pages, read-only, and the first
+to write to one gets its own copy (copy-on-write; `mm/paging.rs`, counted in `mm/shared.rs`).
+Firefox's main process starts each tab process that way while holding hundreds of megabytes;
+copying them all ran out of memory after two or three. `tests/cow.c` (run as `cow-test`) checks
+that each side keeps only its own writes, the kernel's too.
+
+Under QEMU with KVM and 4 CPUs, a first start shows a page in about 3.5 seconds. It used to take
+minutes with every CPU busy. Sampling each CPU's instruction pointer through QEMU's monitor
+(`info registers -a`, many times a second, kernel addresses looked up with `nm`) found these
+causes, each fixed:
+
+- **The kernel heap.** 71% of the time went to waiting for the big kernel lock while one CPU
+  walked the heap's single list of free holes, grown to thousands of entries. Blocks of up to
+  4 KiB now come from free lists by size (`mm/heap.rs`).
+- **Waking everyone.** Every `wake_all` (a pipe, socket or eventfd write) woke every sleeping
+  thread, including the hundred or so Firefox threads waiting on futexes, only for them to go
+  back to sleep. Futex waiters are now woken only by a futex wake, a signal or their deadline.
+- **Idle CPUs sleeping through wakeups.** A CPU with nothing to run halts until an interrupt, and
+  nothing interrupted it when a thread became runnable: it noticed at its next timer tick, up to
+  10 ms later. Now `proc::ready` sends an idle CPU an interrupt to wake it (`smp::kick`; the first
+  CPU's local APIC is turned on for that, with the PIC still coming through it).
+- **One CPU per program.** The threads of one program took turns on one CPU. They run on
+  several at once now (see "More than one CPU").
+- **Building /proc.** Every look into /proc (Firefox reads /proc/self/... all the time) built
+  the whole tree: a folder per process, a folder per thread in each, a link per open file in
+  each of those. Each `openat` held the kernel lock for half a millisecond. Now a lookup builds
+  only the folder it goes through (`Kind::ProcProcess`, `Kind::ProcTasks`); listing /proc still
+  shows everything.
+- **Copying files in whole.** `mmap` of a file (every shared library, and Firefox's `omni.ja`)
+  copied all of it in at once, in every process. Now a file mapping is a record in its address
+  space (`AddressSpace::files`) and pages marked as waiting for it; the first touch of one reads
+  it and the next fifteen that wait too, 64 KiB in one go.
+
+With the first two fixes the page showed after about 14 seconds, the third brought it to 9, the
+fourth to 7, the fifth to 5.5 and the sixth to 3.5. Faster starts uncovered a hang in `/proc/<pid>/fdinfo`: building it waited for
+each file's offset lock, which a read holds while it runs, under the big kernel lock; a busy file
+now shows position 0 there. What's left holding the kernel lock longest: writes to ext2 (each one
+writes its data, the inode and changed metadata to the disk before it returns, polling the disk
+with the lock held).
+
+The first start shows Firefox's "Welcome" dialog with its terms of use: Continue closes it.
+`tests/firefox.py` installs it, shows a page served from the test machine, clicks its button,
+presses a key, and checks the sandboxed processes didn't crash.
+
 ### OpenGL and Vulkan
 
 The 3D games draw with real OpenGL and Vulkan — there's no GPU, so both are the processor doing
@@ -843,7 +922,11 @@ instantly — `fs/memfile.rs`, `mm/shared.rs`), and a fix to a bug the games fou
 `PROT_NONE` reservation (glibc gives each one a guard region for its stack and arena before it
 asks for real memory) was getting mistaken for an unmapped stack page and silently "fixed" with a
 spare one, corrupting it. Reservations now carry their own mark in the page table
-(`mm/paging.rs`'s `RESERVED` bit) so the two are never confused (`tests/anonmem.c`).
+(`mm/paging.rs`'s `RESERVED` bit) so the two are never confused (`tests/anonmem.c`). The same
+mark, kept with the access a page will have, now also stands for anonymous memory that hasn't
+been touched yet: `mmap` and `brk` hand out addresses only, and each page is made (zeroed) the
+first time the program, or a system call on its behalf, touches it. A file's mapping works the
+same way, its pages read from the file as they're first touched.
 
 ## Layout
 
@@ -851,7 +934,7 @@ spare one, corrupting it. Reservations now carry their own mark in the page tabl
 boot/            the UEFI bootloader (Zig)
 kernel/          the kernel (Rust)
   src/arch/        x86-64: GDT, interrupts, syscall entry, PIC/timer, serial
-  src/mm/          physical pages, page tables, kernel heap, safe access to user memory
+  src/mm/          physical pages, page tables, kernel heap (heap.rs), safe access to user memory
   src/fs/          the VFS, ext2, /proc, /sys, the initramfs reader, pipes
   src/drivers/     PCI, virtio (the disk, the tablet for the pointer, the network card)
   src/net/         Ethernet, ARP, IPv4, ICMP, UDP, TCP, sockets, and Unix sockets

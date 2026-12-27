@@ -30,6 +30,7 @@ mkdir -p "$home" "$root/out"
 packages="python3 gcc g++ libc6-dev cmake make curl ca-certificates dpkg-dev apt-utils
     libx11-6 libx11-xcb1 libxcb1 libxext6 libdbus-1-3 libsystemd0 libudev1 libasound2t64 libpulse0
     libdrm2 libbsd0 libffi8 libtinfo6 libapparmor1
+    libxcomposite1 libxdamage1 libxrandr2 libxrender1 libxfixes3 libxcursor1 libxi6 libxcb-shm0
     libosmesa6 libllvm20 mesa-vulkan-drivers libvulkan1 libglu1-mesa"
 
 # What runs inside, as its root.

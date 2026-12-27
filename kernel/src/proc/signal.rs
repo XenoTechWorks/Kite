@@ -56,6 +56,9 @@ pub struct Info {
     pub pid: u32,
     pub uid: u32,
     pub status: i32,
+    /// SIGSYS from seccomp: the filter's data (si_errno), where the call was made and its number.
+    pub errno: i32,
+    pub call: Option<(u64, u32)>,
 }
 
 pub const SI_USER: i32 = 0;
@@ -73,7 +76,12 @@ impl Info {
     /// From the calling process (kill, tkill).
     pub fn from_caller(code: i32) -> Info {
         let p = current();
-        Info { code, pid: p.tgid, uid: p.creds.uid, status: 0 }
+        Info { code, pid: p.tgid, uid: p.creds.uid, ..Info::default() }
+    }
+
+    /// SIGSYS for a call a seccomp filter trapped (SYS_SECCOMP), with the filter's data.
+    pub fn seccomp(call_addr: u64, nr: u32, data: i32) -> Info {
+        Info { code: 1, errno: data, call: Some((call_addr, nr)), ..Info::default() }
     }
 
     /// SIGCHLD for a child, from its wait status: it ended (exit code << 8, or the signal), stopped
@@ -85,14 +93,23 @@ impl Info {
             s if s & 0x7f == 0 => (CLD_EXITED, (s >> 8) & 0xff),
             s => (CLD_KILLED, s & 0x7f),
         };
-        Info { code, pid, uid, status }
+        Info { code, pid, uid, status, ..Info::default() }
     }
 
     /// A `siginfo_t`: number, errno, code, then the sender's pid and uid and, for SIGCHLD, the status.
     pub fn siginfo(&self, sig: usize) -> [u8; 128] {
         let mut b = [0u8; 128];
         b[0..4].copy_from_slice(&(sig as i32).to_le_bytes());
+        b[4..8].copy_from_slice(&self.errno.to_le_bytes());
         b[8..12].copy_from_slice(&self.code.to_le_bytes());
+        if let Some((addr, nr)) = self.call {
+            // _sigsys: the call's address, its number, and the architecture (AUDIT_ARCH_X86_64).
+            const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
+            b[16..24].copy_from_slice(&addr.to_le_bytes());
+            b[24..28].copy_from_slice(&nr.to_le_bytes());
+            b[28..32].copy_from_slice(&AUDIT_ARCH_X86_64.to_le_bytes());
+            return b;
+        }
         b[16..20].copy_from_slice(&self.pid.to_le_bytes());
         b[20..24].copy_from_slice(&self.uid.to_le_bytes());
         b[24..28].copy_from_slice(&self.status.to_le_bytes());
@@ -134,6 +151,7 @@ fn stop_group(sig: usize) {
     for t in super::threads(tgid) {
         if t.pid != me && matches!(t.state, State::Runnable | State::Sleeping) {
             t.state = State::Stopped;
+            super::nudge(t);
         }
     }
     report(tgid, JobEvent::Stopped(sig as u8));
@@ -155,7 +173,7 @@ fn continue_group(tgid: u32) {
     for t in super::threads(tgid) {
         t.pending &= !STOP_SIGNALS;
         if t.state == State::Stopped {
-            t.state = State::Runnable;
+            super::ready(t);
             was_stopped = true;
         } else if super::ptrace::group_continued(t) {
             was_stopped = true;
@@ -178,7 +196,7 @@ fn report(tgid: u32, event: JobEvent) {
                 JobEvent::Stopped(sig) => (CLD_STOPPED, sig as i32),
                 JobEvent::Continued => (CLD_CONTINUED, SIGCONT as i32),
             };
-            send_info(parent, SIGCHLD, Info { code, pid: tgid, uid, status });
+            send_info(parent, SIGCHLD, Info { code, pid: tgid, uid, status, ..Info::default() });
         }
     }
     super::wake_all();
@@ -230,7 +248,10 @@ pub fn send_info(p: &mut Process, sig: usize, info: Info) {
     p.pending |= bit(sig);
     // Wake it either way: a sigwait waits for blocked signals too. SIGKILL ends a stop as well.
     if p.state == State::Sleeping || (sig == SIGKILL && matches!(p.state, State::Stopped | State::Traced)) {
-        p.state = State::Runnable;
+        super::ready(p);
+    } else {
+        // Running a program on another CPU: it acts on the signal on its way back out.
+        super::nudge(p);
     }
 }
 
@@ -538,7 +559,7 @@ pub fn timed_wait(set_at: u64, info_at: u64, timeout_at: u64) -> Result<u64, Err
         if deadline.is_some_and(|d| crate::arch::irq::ticks() >= d) {
             return Err(EAGAIN);
         }
-        super::sleep()?; // EINTR if another signal, one not waited for, needs acting on
+        super::sleep_until(deadline)?; // EINTR if another signal, one not waited for, needs acting on
     }
 }
 

@@ -22,6 +22,8 @@ still there.
 5. Themes (section 3).
 6. The GitHub repository is called Kite now: the website and README still link to its old name
    (GitHub sends those on).
+7. (December 25, 2026) Firefox runs: Mozilla's ESR, sandboxed, loading pages, with the mouse and
+   keyboard (`tests/firefox.py`; details.md, "Firefox"). Next for it is speed: a minute for a page.
 
 ## 1. Installation (first)
 

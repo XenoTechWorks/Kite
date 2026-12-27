@@ -1,7 +1,7 @@
 //! Futexes: "wait while this memory word holds this value" and "wake N waiters on this word". The C
 //! library builds mutexes, condition variables and pthread_join on them.
 
-use super::{Process, all, current, sleep};
+use super::{Process, all, current};
 use crate::mm::user;
 use crate::sys::errno::*;
 use alloc::sync::Arc;
@@ -36,7 +36,7 @@ pub fn wait(addr: u64, expected: u32, deadline: Option<u64>) -> Result<u64, Errn
             p.futex = None;
             return Err(ETIMEDOUT);
         }
-        if let Err(e) = sleep() {
+        if let Err(e) = super::sleep_until(deadline) {
             current().futex = None;
             return Err(e);
         }
@@ -53,7 +53,7 @@ pub fn wake(key: Key, count: u32) -> u64 {
         if p.futex == Some(key) {
             p.futex = None;
             if p.state == super::State::Sleeping {
-                p.state = super::State::Runnable;
+                super::ready(p);
             }
             woken += 1;
         }

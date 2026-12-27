@@ -1,6 +1,7 @@
 //! Memory: physical pages, page tables, the kernel heap and access to user memory.
 
 pub mod frame;
+pub mod heap;
 #[cfg(target_arch = "x86_64")]
 pub mod paging;
 #[cfg(target_arch = "x86_64")]
@@ -9,7 +10,6 @@ pub mod shared;
 pub mod user;
 
 use core::sync::atomic::{AtomicU64, Ordering};
-use linked_list_allocator::LockedHeap;
 
 pub const PAGE_SIZE: u64 = 4096;
 
@@ -21,7 +21,7 @@ pub fn phys_to_virt(phys: u64) -> *mut u8 {
 }
 
 #[global_allocator]
-static HEAP: LockedHeap = LockedHeap::empty();
+pub static HEAP: heap::KernelHeap = heap::KernelHeap::empty();
 
 /// The kernel heap. The boot archive is unpacked into it, so this is also the ceiling on how much
 /// can be packed into the image.
@@ -38,7 +38,7 @@ pub fn init(hhdm: u64, memmap: &[&limine::memmap::Entry]) {
         .expect("no usable memory");
     assert!(largest.length > HEAP_SIZE * 2, "not enough memory for the kernel heap");
     let heap_base = largest.base;
-    unsafe { HEAP.lock().init(phys_to_virt(heap_base), HEAP_SIZE as usize) };
+    unsafe { HEAP.init(phys_to_virt(heap_base), HEAP_SIZE as usize) };
     frame::init(memmap, heap_base..heap_base + HEAP_SIZE);
     #[cfg(target_arch = "x86_64")]
     paging::init();

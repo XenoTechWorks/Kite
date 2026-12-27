@@ -3,6 +3,7 @@
 
 use super::{Kind, Node};
 use crate::proc::{self, State};
+use crate::sys::errno::{ENOENT, Errno};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -95,7 +96,9 @@ fn stat() -> String {
     for i in 0..n {
         cpus += &format!("cpu{i} {} 0 {} {} 0 0 0 0 0 0\n", user / n, system / n, idle / n);
     }
-    format!("{cpus}intr 0\nctxt 0\nbtime {boot}\nprocesses {count}\nprocs_running 1\nprocs_blocked 0\n")
+    let ctxt = proc::SWITCHES.load(Relaxed);
+    let (wake_alls, woken, syscalls) = (proc::WAKE_ALLS.load(Relaxed), proc::WOKEN.load(Relaxed), proc::SYSCALLS.load(Relaxed));
+    format!("{cpus}intr 0\nctxt {ctxt}\nbtime {boot}\nprocesses {count}\nprocs_running 1\nprocs_blocked 0\nkite_wake_all {wake_alls}\nkite_woken {woken}\nkite_syscalls {syscalls}\n")
 }
 
 /// What's mounted, as (source, path, file system type): `/` first, then /proc, then the rest by
@@ -199,13 +202,48 @@ fn state_letter(state: State) -> char {
 
 /// /proc/<pid>: a process; and inside it, task/<tid> for each of its threads, which looks the same
 /// (without task/ of its own).
+/// Folders are made up only when listed; looking up one entry builds just the folder it's in
+/// (process_child, task_child).
 fn process_dir(p: &proc::Process) -> Arc<Node> {
-    let tasks: Vec<(String, Arc<Node>)> = proc::threads(p.tgid).map(|t| (t.pid.to_string(), thread_dir(t))).collect();
     let me = thread_dir(p);
     if let Kind::Dir(entries) = &me.kind {
-        entries.lock().insert(String::from("task"), dir(tasks));
+        entries.lock().insert(String::from("task"), Node::new(Kind::ProcTasks(p.tgid), 0o555));
     }
     me
+}
+
+/// /proc/<pid> listed whole.
+pub fn process_dir_of(pid: u32) -> Result<Arc<Node>, Errno> {
+    proc::get(pid).map(|p| process_dir(p)).ok_or(ENOENT)
+}
+
+/// /proc/<pid>/task listed whole: a folder per thread.
+pub fn tasks_dir(tgid: u32) -> Arc<Node> {
+    dir(proc::threads(tgid).map(|t| (t.pid.to_string(), thread_dir(t))).collect())
+}
+
+/// An entry of /proc/<pid>.
+pub fn process_child(pid: u32, name: &str) -> Result<Arc<Node>, Errno> {
+    let p = proc::get(pid).ok_or(ENOENT)?;
+    if name == "task" {
+        return Ok(Node::new(Kind::ProcTasks(p.tgid), 0o555));
+    }
+    thread_dir(p).child(name)
+}
+
+/// /proc/<pid>/task/<tid>.
+pub fn task_child(tgid: u32, name: &str) -> Result<Arc<Node>, Errno> {
+    let tid = name.parse::<u32>().map_err(|_| ENOENT)?;
+    proc::get(tid).filter(|t| t.tgid == tgid).map(|t| thread_dir(t)).ok_or(ENOENT)
+}
+
+/// An entry of /proc: a process's folder (made up as it's looked into), self, or one of the
+/// files about the whole system.
+pub fn root_child(name: &str) -> Result<Arc<Node>, Errno> {
+    if let Ok(pid) = name.parse::<u32>() {
+        return if proc::processes().any(|p| p.pid == pid) { Ok(Node::new(Kind::ProcProcess(pid), 0o555)) } else { Err(ENOENT) };
+    }
+    system_dir().child(name)
 }
 
 fn thread_dir(p: &proc::Process) -> Arc<Node> {
@@ -261,7 +299,7 @@ fn thread_dir(p: &proc::Process) -> Arc<Node> {
         ("comm".into(), file(format!("{}\n", p.name))),
         ("cmdline".into(), file(p.cmdline.clone())),
         ("environ".into(), file(Vec::new())),
-        ("maps".into(), file(Vec::new())),
+        ("maps".into(), Node::new(Kind::ProcMaps(p.tgid), 0o444)),
         ("auxv".into(), file(p.auxv.clone())),
         ("mem".into(), {
             // Its own user's, like the process (the kernel checks who may trace it, too).
@@ -275,6 +313,16 @@ fn thread_dir(p: &proc::Process) -> Arc<Node> {
         ("cwd".into(), path_link(&p.files().cwd)),
         ("root".into(), path_link(&p.files().root)),
         ("fd".into(), dir(fds)),
+        // A file per descriptor saying where it is and how it was opened (Firefox's sandbox also
+        // locks its tab processes into this folder, with chroot, as a place with nothing in it).
+        // A read in progress holds its file's offset lock, maybe while it sleeps, or while it
+        // builds this very folder (a read of /proc/self/...): waiting for the lock here, under the
+        // big kernel lock, would never end. A file that's busy shows position 0.
+        ("fdinfo".into(), dir(p.files().fds.iter().map(|(n, open)| {
+            let pos = open.offset.try_lock().map_or(0, |o| *o);
+            let flags = open.flags.try_lock().map_or(0, |f| *f);
+            (n.to_string(), file(format!("pos:\t{pos}\nflags:\t0{flags:o}\nmnt_id:\t0\nino:\t0\n")))
+        }).collect())),
         // Its user namespace's id maps: each id is itself (Kite keeps no others), and a sandbox
         // may write its own (bubblewrap writes "uid uid 1"), which changes nothing.
         ("uid_map".into(), own_file(p, "         0          0 4294967295\n")),
@@ -334,7 +382,20 @@ pub fn live() -> Arc<Node> {
     Node::new(Kind::ProcRoot, 0o555)
 }
 
+/// /proc listed whole: the system's files and a (made-up-when-looked-into) folder per process.
 pub fn build() -> Arc<Node> {
+    let root = system_dir();
+    if let Kind::Dir(entries) = &root.kind {
+        let mut entries = entries.lock();
+        for p in proc::processes() {
+            entries.insert(p.pid.to_string(), Node::new(Kind::ProcProcess(p.pid), 0o555));
+        }
+    }
+    root
+}
+
+/// /proc without the processes' folders.
+fn system_dir() -> Arc<Node> {
     let mut entries: Vec<(String, Arc<Node>)> = alloc::vec![
         ("meminfo".into(), file(meminfo())),
         ("cpuinfo".into(), file(cpuinfo())),
@@ -382,8 +443,20 @@ pub fn build() -> Arc<Node> {
         entries.push(("self".into(), link(pid.to_string())));
         entries.push(("thread-self".into(), link(format!("{pid}/task/{pid}"))));
     }
-    for p in proc::processes() {
-        entries.push((p.pid.to_string(), process_dir(p)));
-    }
     dir(entries)
+}
+
+/// /proc/<pid>/maps: "start-end perms offset dev inode name" for each run of pages with the same
+/// access. Which file a run came from isn't kept, so only the stack is named.
+pub fn maps(pid: u32) -> Vec<u8> {
+    let Some(p) = proc::get(pid) else { return Vec::new() };
+    let Some(space) = p.mem.get().space.as_ref() else { return Vec::new() };
+    let stack = proc::STACK_TOP - proc::STACK_LIMIT;
+    let mut text = String::new();
+    for (start, end, perms) in space.regions() {
+        let perms = core::str::from_utf8(&perms).unwrap_or("---p");
+        let name = if start >= stack && end <= proc::STACK_TOP { "[stack]" } else { "" };
+        let _ = core::fmt::Write::write_fmt(&mut text, format_args!( "{start:x}-{end:x} {perms} 00000000 00:00 0{}{name}\n", if name.is_empty() { "" } else { "                          " }));
+    }
+    text.into_bytes()
 }

@@ -69,11 +69,20 @@ pub fn init() -> bool {
     true
 }
 
-/// Handles the events that arrived (called from the timer interrupt).
+/// What one EV_SYN reported: where the pointer was (if it moved), the buttons held, the wheel, and
+/// whether the buttons changed with it.
+type Report = (Option<[u32; 2]>, u8, i32, bool);
+
+/// Handles the events that arrived (called from the timer interrupt). Each EV_SYN is passed on in
+/// order, so a press and its release that arrive between two ticks are still a click (the kernel
+/// may not get to poll for a while when programs keep it busy). Moves in a row with nothing else
+/// are merged into the last one.
 pub fn poll() {
     let mut guard = TABLET.lock();
     let Some(t) = guard.as_mut() else { return };
-    let mut moved = None;
+    let mut reports: [Report; 16] = [(None, 0, 0, false); 16];
+    let mut count = 0;
+    let mut buttons_before = t.buttons;
     while t.queue.used_idx() != t.last_used {
         let (desc, _) = t.queue.used_entry(t.last_used);
         t.last_used = t.last_used.wrapping_add(1);
@@ -93,22 +102,42 @@ pub fn poll() {
                 t.buttons = if value != 0 { t.buttons | bit } else { t.buttons & !bit };
             }
             (EV_REL, REL_WHEEL) => t.wheel -= value as i32, // up is positive here, down for us
-            (EV_SYN, _) => moved = Some((core::mem::take(&mut t.placed).then_some(t.at), t.buttons, core::mem::take(&mut t.wheel))),
+            (EV_SYN, _) => {
+                let changed = t.buttons != buttons_before;
+                buttons_before = t.buttons;
+                let report = (core::mem::take(&mut t.placed).then_some(t.at), t.buttons, core::mem::take(&mut t.wheel), changed);
+                // A move after a move (or no room left) replaces that one's position. Presses,
+                // releases and wheel turns each keep their own report, where they happened.
+                let is_move = |r: &Report| !r.3 && r.2 == 0;
+                let merge = count > 0 && ((is_move(&reports[count - 1]) && is_move(&report)) || count == reports.len());
+                if merge {
+                    let last = &mut reports[count - 1];
+                    if report.0.is_some() {
+                        last.0 = report.0;
+                    }
+                    last.1 = report.1;
+                    last.2 += report.2;
+                    last.3 |= report.3;
+                } else {
+                    reports[count] = report;
+                    count += 1;
+                }
+            }
             _ => {}
         }
         // The buffer can take the next event.
         t.queue.offer(desc as u16);
     }
-    if moved.is_some() {
+    if count > 0 {
         t.queue.notify();
     }
     let range = t.range;
     drop(guard);
-    if let Some((at, buttons, wheel)) = moved {
-        let (w, h) = crate::console::pixel_size();
-        let scale = |v: u32, (min, max): (u32, u32), size: usize| {
-            ((v.saturating_sub(min) as u64 * size as u64) / ((max - min) as u64 + 1)) as i32
-        };
+    let (w, h) = crate::console::pixel_size();
+    let scale = |v: u32, (min, max): (u32, u32), size: usize| {
+        ((v.saturating_sub(min) as u64 * size as u64) / ((max - min) as u64 + 1)) as i32
+    };
+    for &(at, buttons, wheel, _) in &reports[..count] {
         let at = at.map(|at| (scale(at[0], range[0], w), scale(at[1], range[1], h)));
         crate::console::mouse_at(at, buttons, wheel);
     }

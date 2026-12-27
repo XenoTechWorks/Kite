@@ -20,7 +20,11 @@ use errno::*;
 
 pub type SysResult = Result<u64, Errno>;
 
+/// Not an errno: seccomp trapped the call, so SIGSYS is on its way and RAX keeps the call's number.
+const TRAPPED: Errno = -1;
+
 pub fn dispatch(frame: &mut TrapFrame) {
+    crate::proc::SYSCALLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let mut number = frame.rax;
     frame.error = number; // kept so a signal handler can restart the call (SA_RESTART)
     let traced = crate::proc::current().trace.is_some();
@@ -41,6 +45,8 @@ pub fn dispatch(frame: &mut TrapFrame) {
     };
     frame.rax = match result {
         Ok(v) => v,
+        // As on Linux, the handler sees the call's number where its result would be.
+        Err(TRAPPED) => number,
         Err(e) => (-e) as u64,
     };
     if traced {
@@ -58,9 +64,12 @@ fn seccomp_verdict(filters: alloc::sync::Arc<crate::proc::seccomp::Filters>, fra
     match verdict & 0xffff_0000 {
         RET_ALLOW | RET_LOG => None,
         RET_ERRNO => Some((verdict & 0xffff).min(4095) as Errno),
+        // SIGSYS, which says what the call was (a sandbox's handler does it another way, as
+        // Firefox's tab processes do: they ask the main process to open files for them).
         RET_TRAP => {
-            crate::proc::signal::send(crate::proc::current(), SIGSYS);
-            Some(ENOSYS)
+            let info = crate::proc::signal::Info::seccomp(frame.rip, n as u32, (verdict & 0xffff) as i32);
+            crate::proc::signal::send_info(crate::proc::current(), SIGSYS, info);
+            Some(TRAPPED)
         }
         // No tracer or notifier is listening: as Linux does then, the call fails.
         RET_TRACE | RET_USER_NOTIF => Some(ENOSYS),
@@ -218,6 +227,17 @@ fn call(frame: &mut TrapFrame, n: u64, a: [u64; 6]) -> SysResult {
         143 => misc::sched_getparam(a[1]),
         144 => misc::sched_setscheduler(),
         145 => misc::sched_getscheduler(),
+        // sched_get_priority_max and _min: the real-time policies (FIFO 1, RR 2) span 1..99, as on
+        // Linux; the others only 0. Every thread runs alike anyway.
+        146 => Ok(if matches!(a[0], 1 | 2) { 99 } else { 0 }),
+        147 => Ok(if matches!(a[0], 1 | 2) { 1 } else { 0 }),
+        187 => Ok(0), // readahead: a hint (files are read when they're read)
+        140 => Ok(20), // getpriority: every process runs at nice 0 (returned as 20 - nice)
+        221 => Ok(0),  // fadvise64: a hint
+        // ioprio_set and ioprio_get: every process's disk reads come in turn alike; 0 is "no class
+        // set", as for a process nobody has given one.
+        251 => Ok(0),
+        252 => Ok(0),
         203 => misc::sched_setaffinity(a[1] as usize, a[2]),
         204 => misc::sched_getaffinity(a[1] as usize, a[2]),
         213 => if (a[0] as i32) > 0 { epoll::create(0) } else { Err(EINVAL) }, // epoll_create(size)

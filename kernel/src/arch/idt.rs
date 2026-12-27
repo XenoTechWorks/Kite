@@ -88,7 +88,7 @@ stubs! {
     24 plain, 25 plain, 26 plain, 27 plain, 28 plain, 29 code, 30 code, 31 plain,
     32 plain, 33 plain, 34 plain, 35 plain, 36 plain, 37 plain, 38 plain, 39 plain,
     40 plain, 41 plain, 42 plain, 43 plain, 44 plain, 45 plain, 46 plain, 47 plain,
-    48 plain,
+    48 plain, 49 plain,
 }
 
 global_asm!(
@@ -151,7 +151,7 @@ unsafe extern "C" {
     fn syscall_entry();
     pub fn trap_return();
     fn isr_spurious();
-    static isr_table: [u64; 49];
+    static isr_table: [u64; 50];
 }
 
 #[repr(C, packed)]
@@ -227,6 +227,10 @@ const EXCEPTION_NAMES: [&str; 32] = [
 ];
 
 extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
+    // (A page fault reads CR2 first: another task's fault would overwrite it.)
+    if frame.from_user() && frame.vector != 14 {
+        crate::proc::check_in();
+    }
     match frame.vector {
         SYSCALL_VECTOR => crate::sys::dispatch(frame),
         32..=47 => {
@@ -243,10 +247,13 @@ extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
                 crate::proc::signal::deliver(frame);
             }
         }
+        // Another CPU woke this one: it was idle, and something became runnable.
+        crate::arch::smp::WAKE_VECTOR => crate::arch::smp::eoi(),
         vector => {
             let name = EXCEPTION_NAMES[vector as usize & 31];
             if frame.from_user() {
                 crate::proc::user_fault(frame, name);
+                crate::proc::check_in();
             } else {
                 panic!(
                     "{name} in the kernel at {:#x} (error {:#x}, cr2 {:#x})\n{frame:#x?}",

@@ -27,6 +27,9 @@ pub struct PerCpu {
     pub sched_rsp: u64,
     /// The last task this CPU ran (round robin starts after it).
     pub last: u32,
+    /// The user page tables this CPU has loaded (0: the kernel's own), read by other CPUs to know
+    /// whom to tell when those tables change (smp::shootdown).
+    pub cr3: core::sync::atomic::AtomicU64,
     pub tss: Tss,
     pub gdt: [u64; 7],
 }
@@ -40,6 +43,7 @@ const EMPTY: PerCpu = PerCpu {
     current: None,
     sched_rsp: 0,
     last: 0,
+    cr3: core::sync::atomic::AtomicU64::new(0),
     tss: Tss::EMPTY,
     gdt: [0; 7],
 };

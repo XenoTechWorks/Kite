@@ -1618,7 +1618,8 @@ pub fn wait_ready(timeout_ms: i64, mut check: impl FnMut() -> Result<u64, Errno>
         if n > 0 || deadline.is_some_and(|d| crate::arch::irq::ticks() >= d) {
             return Ok(n);
         }
-        proc::sleep()?;
+        // What's polled changes with an event, or with time for a timerfd, which sets an alarm.
+        proc::sleep_until(deadline)?;
     }
 }
 

@@ -84,7 +84,7 @@ pub fn time(ptr: u64) -> SysResult {
 fn sleep_ticks(ticks: u64) -> SysResult {
     let deadline = crate::arch::irq::ticks() + ticks;
     while crate::arch::irq::ticks() < deadline {
-        proc::sleep()?;
+        proc::sleep_until(Some(deadline))?;
     }
     Ok(0)
 }

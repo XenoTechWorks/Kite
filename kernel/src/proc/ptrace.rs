@@ -160,7 +160,7 @@ fn event_status(event: u32) -> i32 {
 fn notify(p: &Process) {
     let Some(t) = &p.trace else { return };
     let sig = t.stop.map_or(0, |(_, status)| (status >> 8) & 0xff);
-    let info = signal::Info { code: CLD_TRAPPED, pid: p.pid, uid: p.creds.uid, status: sig };
+    let info = signal::Info { code: CLD_TRAPPED, pid: p.pid, uid: p.creds.uid, status: sig, ..Default::default() };
     if let Some(tracer) = get(t.tracer) {
         signal::send_info(tracer, signal::SIGCHLD, info);
     }
@@ -349,7 +349,7 @@ pub fn tracer_gone(tracer: u32) {
             let kill = p.trace.as_ref().is_some_and(|t| t.options & O_EXITKILL != 0);
             p.trace = None;
             if p.state == State::Traced {
-                p.state = State::Runnable;
+                super::ready(p);
             }
             if kill {
                 signal::send(p, signal::SIGKILL);
@@ -406,7 +406,7 @@ fn resume(p: &mut Process, syscalls: bool, sig: u64, step: bool) -> SysResult {
         Some(Why::Group) | None => 0,
         _ => sig as usize,
     };
-    p.state = State::Runnable;
+    super::ready(p);
     Ok(0)
 }
 
@@ -530,7 +530,7 @@ pub fn ptrace(request: u64, pid: u32, addr: u64, data: u64) -> SysResult {
                 _ => {
                     t.interrupt = true;
                     if p.state == State::Sleeping {
-                        p.state = State::Runnable;
+                        super::ready(p);
                     }
                 }
             }

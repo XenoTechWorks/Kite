@@ -193,7 +193,30 @@ const Surface = struct {
     layer: ?*Layer = null,
     sub: ?*Sub = null,
     children: std.ArrayList(*Sub) = .empty,
+    /// Where it takes the pointer (wl_surface.set_input_region): null is everywhere. Clicks
+    /// elsewhere go to what's under it (Firefox draws into a subsurface that takes none, so its
+    /// window's own surface gets them).
+    input: ?[]RegionOp = null,
+    pending_input: ?[]RegionOp = null,
+    input_changed: bool = false,
 };
+
+/// One step of a wl_region: a rectangle added to it or taken out of it, in order.
+const RegionOp = struct { r: Rect, add: bool };
+
+const Region = struct { ops: std.ArrayList(RegionOp) = .empty };
+
+fn regionContains(ops: []const RegionOp, x: i32, y: i32) bool {
+    var inside = false;
+    for (ops) |op| {
+        if (op.r.contains(x, y)) inside = op.add;
+    }
+    return inside;
+}
+
+fn freeOps(ops: ?[]RegionOp) void {
+    if (ops) |o| gpa.free(o);
+}
 
 const Sub = struct { surface: ?*Surface, parent: ?*Surface, x: i32 = 0, y: i32 = 0 };
 
@@ -402,6 +425,7 @@ fn dropClient(c: *Client) void {
             .positioner => gpa.destroy(@as(*Positioner, @ptrFromInt(o.data))),
             .data_source => gpa.destroy(@as(*Source, @ptrFromInt(o.data))),
             .subsurface => gpa.destroy(@as(*Sub, @ptrFromInt(o.data))),
+            .region => freeRegion(@ptrFromInt(o.data)),
             else => {},
         }
     }
@@ -442,7 +466,7 @@ fn dispatch(c: *Client, m: wire.Message) void {
         .registry => if (m.opcode == 0) bind(c, &a),
         .compositor => compositor(c, m.opcode, &a),
         .surface => surfaceRequest(c, @ptrFromInt(obj.data), m.object, m.opcode, &a),
-        .region => if (m.opcode == 0) c.remove(m.object),
+        .region => regionRequest(c, @ptrFromInt(obj.data), m.object, m.opcode, &a),
         .subcompositor => subcompositor(c, m.object, m.opcode, &a),
         .subsurface => subsurfaceRequest(c, @ptrFromInt(obj.data), m.object, m.opcode, &a),
         .shm => if (m.opcode == 0) createPool(c, &a),
@@ -639,7 +663,14 @@ fn compositor(c: *Client, opcode: u16, a: *wire.Args) void {
                 return protocolError(c, 1, 0, "bad surface id");
             }
         },
-        1 => _ = c.add(id, .{ .kind = .region, .version = 1 }),
+        1 => {
+            const r = gpa.create(Region) catch return;
+            r.* = .{};
+            if (!c.add(id, .{ .kind = .region, .version = 1, .data = @intFromPtr(r) })) {
+                gpa.destroy(r);
+                return protocolError(c, 1, 0, "bad region id");
+            }
+        },
         else => {},
     }
 }
@@ -662,9 +693,45 @@ fn surfaceRequest(c: *Client, s: *Surface, id: u32, opcode: u16, a: *wire.Args) 
                 s.pending_frame_count += 1;
             } else doneCallback(c, cb);
         },
+        5 => { // set_input_region (applied at the next commit)
+            const rid = a.uint();
+            freeOps(s.pending_input);
+            s.pending_input = null;
+            if (rid != 0) {
+                const ro = c.get(rid) orelse return;
+                if (ro.kind != .region) return;
+                const r: *Region = @ptrFromInt(ro.data);
+                // A copy: the client may destroy the region right after.
+                s.pending_input = gpa.dupe(RegionOp, r.ops.items) catch null;
+            }
+            s.input_changed = true;
+        },
         6 => commit(s),
-        else => {}, // damage, regions, transform, scale, offset
+        else => {}, // damage, opaque region, transform, scale, offset
     }
+}
+
+fn regionRequest(c: *Client, r: *Region, id: u32, opcode: u16, a: *wire.Args) void {
+    switch (opcode) {
+        0 => {
+            freeRegion(r);
+            c.remove(id);
+        },
+        1, 2 => { // add, subtract
+            const x = a.int();
+            const y = a.int();
+            const w = a.int();
+            const h = a.int();
+            if (a.bad or w <= 0 or h <= 0) return;
+            r.ops.append(gpa, .{ .r = .{ .x = x, .y = y, .w = w, .h = h }, .add = opcode == 1 }) catch {};
+        },
+        else => {},
+    }
+}
+
+fn freeRegion(r: *Region) void {
+    r.ops.deinit(gpa);
+    gpa.destroy(r);
 }
 
 fn doneCallback(c: *Client, cb: u32) void {
@@ -744,6 +811,12 @@ fn commit(s: *Surface) void {
     if (win) |x| if (x.mapped) addDamage(windowBounds(x));
     if (s.layer) |l| if (l.mapped) addDamage(layerBounds(l));
 
+    if (s.input_changed) {
+        s.input_changed = false;
+        freeOps(s.input);
+        s.input = s.pending_input;
+        s.pending_input = null;
+    }
     if (s.attached) {
         s.attached = false;
         const buf_obj = if (s.pending_buffer != 0) s.client.get(s.pending_buffer) else null;
@@ -811,6 +884,8 @@ fn destroySurface(s: *Surface) void {
     if (pointer_focus == s) pointer_focus = null;
     if (kb_focus == s) kb_focus = null;
     if (s.pixels.len > 0) gpa.free(s.pixels);
+    freeOps(s.input);
+    freeOps(s.pending_input);
     gpa.destroy(s);
 }
 
@@ -1554,6 +1629,7 @@ fn hitSurface(s: *Surface, px: i32, py: i32) ?Hit {
     if (!s.has_content) return null;
     const r = Rect{ .x = o[0], .y = o[1], .w = @intCast(s.w), .h = @intCast(s.h) };
     if (!r.contains(px, py)) return null;
+    if (s.input) |ops| if (!regionContains(ops, px - o[0], py - o[1])) return null;
     // Fully clear pixels (the shadows clients draw around themselves) let clicks through.
     const pixel = s.pixels[@as(usize, @intCast(py - o[1])) * s.w + @as(usize, @intCast(px - o[0]))];
     if (pixel >> 24 == 0 and windowOf(s) != null and windowOf(s).?.has_geom) {

@@ -10,6 +10,10 @@
 //! The other CPUs ("application processors") are started through the bootloader (Limine's MP
 //! request). Each gets its own GDT and TSS, the shared IDT, and its local APIC's timer at 100 Hz to
 //! take turns between programs; device interrupts all go to the first CPU.
+//!
+//! Threads of one program run on several CPUs at once, so a change to their page tables must
+//! reach every CPU using them before a page is freed (shootdown); and an idle CPU is woken with
+//! an interrupt when something becomes runnable (kick). Both use the local APICs' IPIs.
 
 use super::{cpu, gdt, idt, percpu};
 use alloc::boxed::Box;
@@ -35,6 +39,10 @@ pub extern "C" fn kernel_enter() {
     if c.depth == 0 {
         let ticket = NEXT_TICKET.fetch_add(1, Ordering::Relaxed);
         while SERVING.load(Ordering::Acquire) != ticket {
+            // The CPU holding the lock may be waiting for this one to forget stale translations.
+            if FLUSH[c.id as usize].load(Ordering::Acquire) {
+                flush_here();
+            }
             core::hint::spin_loop();
         }
     }
@@ -51,11 +59,99 @@ pub extern "C" fn kernel_exit() {
     }
 }
 
-/// Nothing to run: let others into the kernel while this CPU waits for an interrupt.
+/// Which CPUs are halted in idle(), one bit each: a task becoming runnable wakes one of them with
+/// an interrupt (kick) instead of leaving it asleep until its next timer tick, 10 ms away.
+static IDLE: AtomicU32 = AtomicU32::new(0);
+/// Each CPU's local APIC id, by CPU number, for sending it interrupts.
+static APIC_IDS: [AtomicU32; percpu::MAX_CPUS] = [const { AtomicU32::new(0) }; percpu::MAX_CPUS];
+/// Set once every CPU's local APIC can take a wakeup.
+static KICKS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The interrupt that wakes an idle CPU: it does nothing but end the CPU's `hlt`.
+pub const WAKE_VECTOR: u64 = 49;
+
+/// Nothing to run: let others into the kernel while this CPU waits for an interrupt. (A kick sent
+/// between letting go of the lock and `hlt` isn't lost: it waits, interrupts being off, until
+/// `sti; hlt` lets it in.)
 pub fn idle() {
+    let bit = 1 << percpu::this().id;
+    IDLE.fetch_or(bit, Ordering::AcqRel);
     kernel_exit();
     cpu::wait_for_interrupt();
     kernel_enter();
+    IDLE.fetch_and(!bit, Ordering::AcqRel);
+}
+
+/// Something became runnable: wake one idle CPU (not this one) to look for it.
+pub fn kick() {
+    if !KICKS.load(Ordering::Acquire) {
+        return;
+    }
+    let me = 1u32 << percpu::this().id;
+    let mut idle = IDLE.load(Ordering::Acquire) & !me;
+    while idle != 0 {
+        let cpu = idle.trailing_zeros() as usize;
+        let bit = 1u32 << cpu;
+        // Take it out of the idle set so a second kick goes to another CPU.
+        if IDLE.fetch_and(!bit, Ordering::AcqRel) & bit != 0 {
+            send_ipi(APIC_IDS[cpu].load(Ordering::Relaxed), WAKE_VECTOR as u32);
+            return;
+        }
+        idle &= !bit;
+    }
+}
+
+/// CPUs asked to forget their address translations (shootdown), by CPU number.
+static FLUSH: [core::sync::atomic::AtomicBool; percpu::MAX_CPUS] = [const { core::sync::atomic::AtomicBool::new(false) }; percpu::MAX_CPUS];
+
+fn flush_here() {
+    unsafe { cpu::write_cr3(cpu::read_cr3()) };
+    FLUSH[percpu::this().id as usize].store(false, Ordering::Release);
+}
+
+/// The page tables at `pml4` changed (a page unmapped, made read-only, replaced): every other CPU
+/// using them forgets its translations before this returns, so a page taken away can be freed.
+/// Threads of one program run on several CPUs at once, so another CPU may be running that
+/// program's code right now. Called holding the kernel lock: the CPUs asked are running a program
+/// (the interrupt brings them into the kernel) or waiting for the lock, and either way they flush
+/// in kernel_enter's loop, without needing the lock.
+pub fn shootdown(pml4: u64) {
+    if !KICKS.load(Ordering::Acquire) {
+        return;
+    }
+    let me = percpu::this().id as usize;
+    let mut waiting = 0u32;
+    for cpu in 0..count() {
+        if cpu != me && percpu::get(cpu).cr3.load(Ordering::Acquire) == pml4 {
+            FLUSH[cpu].store(true, Ordering::Release);
+            send_ipi(APIC_IDS[cpu].load(Ordering::Relaxed), WAKE_VECTOR as u32);
+            waiting |= 1 << cpu;
+        }
+    }
+    while waiting != 0 {
+        let cpu = waiting.trailing_zeros() as usize;
+        if !FLUSH[cpu].load(Ordering::Acquire) {
+            waiting &= !(1 << cpu);
+        }
+        core::hint::spin_loop();
+    }
+}
+
+/// Interrupts another CPU (so a program running there comes into the kernel and notices it has
+/// been stopped or ended).
+pub fn interrupt(cpu: usize) {
+    if KICKS.load(Ordering::Acquire) && cpu != percpu::this().id as usize {
+        send_ipi(APIC_IDS[cpu].load(Ordering::Relaxed), WAKE_VECTOR as u32);
+    }
+}
+
+fn send_ipi(apic_id: u32, vector: u32) {
+    if x2apic() {
+        unsafe { cpu::wrmsr(0x830, ((apic_id as u64) << 32) | vector as u64) }
+    } else {
+        apic_write(0x310, apic_id << 24);
+        apic_write(0x300, vector);
+    }
 }
 
 // ---- the local APIC (each CPU's own interrupt controller) ----
@@ -144,11 +240,18 @@ pub fn start(response: Option<&limine::request::MpResponse>) -> usize {
     if !x2apic() {
         APIC_MMIO.store(crate::mm::paging::map_mmio(base) as u64, Ordering::Relaxed);
     }
+    // The first CPU's local APIC takes wakeups too; the PIC's interrupts keep coming through
+    // LINT0 as before (ExtINT, "virtual wire" mode).
+    APIC_IDS[0].store(response.bsp_lapic_id, Ordering::Relaxed);
+    apic_write(0xF0, 0x1FF); // enabled, spurious vector 0xFF
+    apic_write(0x350, 0x700); // LINT0: ExtINT (the PIC)
+    apic_write(0x360, 0x400); // LINT1: NMI
     let mut next = 1;
     for info in response.cpus() {
         if info.lapic_id == response.bsp_lapic_id || next == percpu::MAX_CPUS {
             continue;
         }
+        APIC_IDS[next].store(info.lapic_id, Ordering::Relaxed);
         let stack = Box::leak(alloc::vec![0u8; AP_STACK].into_boxed_slice());
         unsafe { AP_STACK_TOPS[next] = (stack.as_ptr() as u64 + AP_STACK as u64) & !15 };
         let expected = ONLINE.load(Ordering::Acquire) + 1;
@@ -161,6 +264,7 @@ pub fn start(response: Option<&limine::request::MpResponse>) -> usize {
         }
         next += 1;
     }
+    KICKS.store(true, Ordering::Release);
     count()
 }
 
